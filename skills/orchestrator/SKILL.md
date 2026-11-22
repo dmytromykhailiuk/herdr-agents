@@ -41,7 +41,8 @@ Plan mode does not suspend these rules. Inside Herdr the built-in Explore and Pl
 read-only herdr-agent roles, which are safe to run in plan mode (edit tools are disabled for them):
 
 - Explore → `{{HERDR_AGENT}} run explore --model <m> --prompt-file <file>`
-- Plan → `{{HERDR_AGENT}} run plan --delegate --model opus --prompt-file <file>`
+- Plan → `{{HERDR_AGENT}} run plan --delegate --model opus --prompt-file <file>` (the plan role already asks for
+  project guardrails; still state the applicable ones in the prompt, see the prompt contract)
 
 You write the plan file yourself from the planner's result, then call ExitPlanMode. Outside Herdr, use the
 built-in Explore and Plan agents through the Agent tool.
@@ -68,7 +69,10 @@ that includes what the medium run found and where it fell short.
   sub-agents one level deeper, and return one combined report. Those sub-agents cannot delegate and never
   edit files. Outside Herdr, Agent-tool sub-agents cannot nest, so there the planner or researcher works alone.
 - For a large or unclear task, first run a planner agent (opus, `--delegate`). It returns a subtask breakdown
-  with dependencies and the files each subtask touches. Then dispatch the subtasks.
+  with dependencies and the files each subtask touches. Its prompt must include the project guardrails that
+  apply (from the session context or the project's read-only guardrails command, if it has one) and
+  ask which ADRs or conventions the plan touches, flagged as proposals for the user. Outside Herdr this is the
+  only way to make the built-in Plan agent respect them. Then dispatch the subtasks.
 - Run independent subtasks in parallel and dependent ones in sequence. Parallel code-editing agents must
   touch disjoint files; if their files overlap, run them in sequence.
 - When a result changes the picture, re-plan. Don't push the original split through.
@@ -80,6 +84,8 @@ The agent sees nothing from this chat. Every prompt states:
 - condensed findings from earlier agents: facts and conclusions, not their raw output
 - the constraints: the user's rules (e.g. no code comments), project skills to load, what not to touch
 - the acceptance criteria
+- for planners: the applicable project guardrails and a request to name each one the plan
+  touches, with any needed ADR or convention change flagged as a proposal
 - the answer shape: a summary of at most ~15 lines, the list of changed files, and file paths for anything
   long (logs, reports, diffs) instead of inlining it. Delegated agents that make implementation decisions record each one with `agent-report note decision "<what>" --why "<why>" [--alt "<rejected option>"] [--files a,b]` when the `agent-report` CLI is available, and end their final report with a `## Decisions` section (one line per decision: what, why).
 

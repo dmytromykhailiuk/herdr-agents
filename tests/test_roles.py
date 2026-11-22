@@ -46,6 +46,13 @@ class RolesTest(unittest.TestCase):
         self.assertIn(roles.READONLY_PROMPT, prompt)
         self.assertIn(roles.PLAN_PROMPT, prompt)
         self.assertNotIn("plan", flag_values(args, "--permission-mode"))
+        self.assertIn("Guardrails CLI:", prompt)
+        self.assertNotIn("`vault", prompt)
+        self.assertIn("never as a silent deviation", prompt)
+
+    def test_guardrails_instruction_only_in_plan_role(self):
+        for role in ("worker", "explore"):
+            self.assertNotIn("guardrails", flag_values(build(role), "--append-system-prompt")[0])
 
     def test_read_only_flag_on_any_role(self):
         args = build("reviewer", read_only=True)

@@ -127,6 +127,18 @@ watchdog, API-error auto-continue, close-only-what-we-created: **unchanged**. Ch
 `ExitPlanMode`, which opens a dialog (exit 3). `--delegate` with read-only roles keeps `Agent` disallowed (it delegates via
 herdr-agent Bash). User args after `--` still win for `--permission-mode` (existing precedence rule).
 
+Plan role guardrails (0.1.2): `PLAN_PROMPT` tells the planner to honour the agent-vault project guardrails from the
+SessionStart context, run the command from the `Guardrails CLI:` context line for touched files, name
+each applicable guardrail in the plan and flag ADR/convention changes as proposals. Bash allow-listing in `hooks/pre_tool.py`
+also auto-allows, for read-only agents (`HERDR_AGENT_READ_ONLY=1`), one unchained absolute `.../skills/vault/bin/vault` call with a read-only subcommand (`guardrails|search|lessons|resolve|covering|status`).
+The vault path must resolve (`os.path.realpath`, symlinks followed) to an existing regular file inside an agent-vault
+plugin install root, `<config>/plugins/cache/agent-vault/` or `<config>/plugins/marketplaces/agent-vault/` (`<config>` =
+`$CLAUDE_CONFIG_DIR` or `~/.claude`, realpath'd), and neither the invoked path nor its real path may lie inside the
+session cwd (payload `cwd`) or `$CLAUDE_PROJECT_DIR`, so a repo cannot ship its own `skills/vault/bin/vault` (or a
+symlink to one) and get it run unprompted. A local agent-vault source checkout (e.g. `~/Desktop/npm-packages/agent-vault`)
+is not auto-allowed; its calls fall back to the normal permission prompt. `HERDR_AGENT_READ_ONLY` is set only by
+`spawn.py` for read-only roles: `validate_env` rejects any user `--env HERDR_*` override (exit 2).
+
 ### launches.py — launch records (session recorder store)
 `<state>/launches/<session_id>.json`, schema v1:
 `{v, kind: "spawn"|"session", session_id, name (agent id or null), label, cwd, workspace_id, pane_id (from HERDR_PANE_ID / tab

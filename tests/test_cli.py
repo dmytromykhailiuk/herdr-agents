@@ -27,6 +27,23 @@ class CliTestCase(IsolatedTestCase):
 
 
 class RunTest(CliTestCase):
+    def test_read_only_env_marker(self):
+        for args, marked in ((("plan",), True), (("explore",), True), (("worker", "--read-only"), True),
+                             (("worker",), False)):
+            with self.subTest(args=args):
+                r = self.run_cli("run", *args, "--prompt", "x", env=self.henv)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                create = [c for c in self.fake_calls() if c[:2] == ["tab", "create"]][-1]
+                self.assertEqual("HERDR_AGENT_READ_ONLY=1" in create, marked)
+
+    def test_read_only_env_override_rejected(self):
+        for kv in ("HERDR_AGENT_READ_ONLY=1", "herdr_agent_read_only=1"):
+            with self.subTest(kv):
+                r = self.run_cli("run", "worker", "--prompt", "x", "--env", kv, env=self.henv)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("reserved", r.stderr)
+                self.assertFalse([c for c in self.fake_calls() if c[:2] == ["tab", "create"]])
+
     def test_run_happy_path(self):
         r = self.run_cli("run", "worker", "--prompt", "do it", "--model", "haiku", env=self.henv)
         self.assertEqual(r.returncode, 0, r.stderr)

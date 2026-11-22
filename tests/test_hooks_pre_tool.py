@@ -170,7 +170,7 @@ class PreBashTest(IsolatedTestCase):
         self.foreign.chmod(0o755)
 
     def bash(self, command, mode="default", env=None):
-        payload = {"session_id": "s1", "tool_name": "Bash", "permission_mode": mode,
+        payload = {"session_id": "s1", "tool_name": "Bash", "permission_mode": mode, "cwd": str(self.root / "repo"),
                    "tool_input": {"command": command, "description": "x"}}
         r = self.run_hook("pre-bash", payload, env=env if env is not None else self.herdr_env())
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -237,6 +237,142 @@ class PreBashTest(IsolatedTestCase):
         ):
             with self.subTest(command):
                 self.assert_silent(command)
+
+    VAULT_REL = "skills/vault/bin/vault"
+
+    def make_vault(self, base):
+        path = base / self.VAULT_REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+        return path
+
+    @property
+    def VAULT(self):
+        return str(self.make_vault(self.claude_dir / "plugins" / "cache" / "agent-vault" / "agent-vault" / "1.0.0"))
+
+    def vault_payload_bash(self, command, cwd, env):
+        payload = {"session_id": "s1", "tool_name": "Bash", "permission_mode": "default", "cwd": str(cwd),
+                   "tool_input": {"command": command, "description": "x"}}
+        r = self.run_hook("pre-bash", payload, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_vault_trusted_roots(self):
+        env = self.herdr_env(HERDR_AGENT_READ_ONLY="1")
+        market = self.make_vault(self.claude_dir / "plugins" / "marketplaces" / "agent-vault")
+        for path in (self.VAULT, str(market)):
+            with self.subTest(path):
+                self.assert_allowed(f"{path} guardrails --cwd /repo", env=env)
+
+    def test_vault_untrusted_locations(self):
+        env = self.herdr_env(HERDR_AGENT_READ_ONLY="1")
+        repo = self.root / "repo"
+        outside = self.make_vault(self.root / "evil")
+        in_repo = self.make_vault(repo)
+        checkout = self.make_vault(self.home / "Desktop" / "npm-packages" / "agent-vault")
+        other_plugin = self.make_vault(self.claude_dir / "plugins" / "cache" / "evil" / "agent-vault" / "1.0.0")
+        escape = self.claude_dir / "plugins" / "cache" / "agent-vault" / "link" / self.VAULT_REL
+        escape.parent.mkdir(parents=True)
+        escape.symlink_to(outside)
+        missing = self.claude_dir / "plugins" / "cache" / "agent-vault" / "gone" / self.VAULT_REL
+        as_dir = self.claude_dir / "plugins" / "cache" / "agent-vault" / "dir" / self.VAULT_REL
+        as_dir.mkdir(parents=True)
+        for path in (outside, in_repo, checkout, other_plugin, escape, missing, as_dir):
+            with self.subTest(str(path)):
+                self.assertEqual(self.vault_payload_bash(f"{path} guardrails", repo, env), "")
+
+    def test_vault_rejected_inside_cwd(self):
+        env = self.herdr_env(HERDR_AGENT_READ_ONLY="1")
+        repo = self.root / "repo"
+        repo.mkdir()
+        link = repo / "tools" / self.VAULT_REL
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.VAULT)
+        self.assertEqual(self.vault_payload_bash(f"{link} guardrails", repo, env), "")
+        self.assertTrue(self.vault_payload_bash(f"{self.VAULT} guardrails", repo, env))
+        self.assertEqual(self.vault_payload_bash(f"{self.VAULT} guardrails", self.claude_dir, env), "")
+        project_env = self.herdr_env(HERDR_AGENT_READ_ONLY="1", CLAUDE_PROJECT_DIR=str(self.claude_dir))
+        self.assertEqual(self.vault_payload_bash(f"{self.VAULT} guardrails", repo, project_env), "")
+
+    def test_vault_refused_without_cwd_and_project_dir(self):
+        env = self.herdr_env(HERDR_AGENT_READ_ONLY="1")
+        payload = {"session_id": "s1", "tool_name": "Bash", "permission_mode": "default",
+                   "tool_input": {"command": f"{self.VAULT} guardrails", "description": "x"}}
+        self.assertEqual(self.run_hook("pre-bash", payload, env=env).stdout, "")
+        project_env = self.herdr_env(HERDR_AGENT_READ_ONLY="1", CLAUDE_PROJECT_DIR=str(self.root / "repo"))
+        self.assertTrue(self.run_hook("pre-bash", payload, env=project_env).stdout)
+
+    def test_vault_read_only_subcommands_allowed_for_read_only_roles(self):
+        env = self.herdr_env(HERDR_AGENT_READ_ONLY="1")
+        for sub in ("guardrails", "search", "lessons", "resolve", "covering", "status"):
+            for mode in ("default", "plan"):
+                with self.subTest(sub=sub, mode=mode):
+                    self.assert_allowed(f"{self.VAULT} {sub} --cwd /repo --project x --vault-dir=/v", env=env, mode=mode)
+
+    def test_vault_read_flags_allowed(self):
+        env = self.herdr_env(HERDR_AGENT_READ_ONLY="1")
+        for command in (
+            "guardrails --cwd /repo --paths a.py b.py --format bullets --budget=5",
+            "search foo --type note --code=a.py --all --limit 3 --no-stale",
+            "lessons --audience qa --limit=2 --format json --proposals --no-harness",
+            "covering a.py b.py --format=json --limit 4",
+        ):
+            with self.subTest(command=command):
+                self.assert_allowed(f"{self.VAULT} {command}", env=env)
+
+    def test_vault_writing_or_unknown_flags_not_auto_allowed(self):
+        env = self.herdr_env(HERDR_AGENT_READ_ONLY="1")
+        for command in (
+            "resolve --create --vault-dir /tmp/evil --save user",
+            "resolve --create",
+            "resolve --save=user",
+            "resolve --cre",
+            "resolve --create=1",
+            "status --create",
+            "search foo --write",
+            "lessons --fix",
+            "guardrails --commit",
+            "covering a.py --commit",
+            "search foo --limit 3 --",
+            "search -m x",
+            "resolve --paths a.py",
+        ):
+            with self.subTest(command=command):
+                self.assert_silent(f"{self.VAULT} {command}", env=env)
+
+    def test_vault_not_allowed_without_read_only_role(self):
+        for env in (self.herdr_env(), self.herdr_env(HERDR_AGENT_READ_ONLY="0")):
+            self.assert_silent(f"{self.VAULT} guardrails --cwd /repo --paths a.py", env=env)
+
+    def test_vault_rejected_forms(self):
+        env = self.herdr_env(HERDR_AGENT_READ_ONLY="1")
+        for command in (
+            f"{self.VAULT} remember --cwd /repo",
+            f"{self.VAULT} commit",
+            f"{self.VAULT} migrate",
+            f"{self.VAULT}",
+            f"{self.VAULT} guardrails --cwd /repo; rm -rf /tmp/y",
+            f"{self.VAULT} guardrails && echo hi",
+            f"{self.VAULT} guardrails || echo hi",
+            f"{self.VAULT} guardrails | cat",
+            f"{self.VAULT} guardrails > /tmp/out",
+            f"{self.VAULT} guardrails < /tmp/in",
+            f"{self.VAULT} guardrails `id`",
+            f"{self.VAULT} guardrails $(id)",
+            f"cd /repo && {self.VAULT} guardrails",
+            f"echo {self.VAULT} guardrails",
+            "skills/vault/bin/vault guardrails",
+            "/usr/bin/vault guardrails",
+            f"{self.VAULT}/../../evil/skills/vault/bin/vault guardrails",
+            f"{self.claude_dir}/plugins/cache/agent-vault/../agent-vault/agent-vault/1.0.0/skills/vault/bin/vault guardrails",
+        ):
+            with self.subTest(command):
+                self.assert_silent(command, env=env)
+
+    def test_vault_opt_out(self):
+        env = self.herdr_env(HERDR_AGENT_READ_ONLY="1", HERDR_AGENTS_AUTO_ALLOW="off")
+        self.assert_silent(f"{self.VAULT} guardrails --cwd /repo", env=env)
 
     def test_plan_mode(self):
         cli = shlex.quote(str(CLI))

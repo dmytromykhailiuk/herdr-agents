@@ -26,8 +26,14 @@ READONLY_PROMPT = (
 )
 
 PLAN_PROMPT = (
-    "Your job is to plan, not to implement: return a step-by-step implementation plan, the critical files "
-    "to change, the trade-offs you considered and the risks."
+    "Your job is to plan, not to implement: return a step-by-step plan, the critical files to change, "
+    "the trade-offs and the risks. "
+    "Respect the project's guardrails (conventions, architecture constraints, accepted ADRs). "
+    "For the files the plan touches, run the exact command from the \"Guardrails CLI:\" line of your "
+    "session context (substitute the files; read-only); skip it when that line is absent. "
+    "Name each applicable guardrail and how the plan complies. "
+    "Flag any step that needs a new ADR or a convention change as a proposal for the user, "
+    "never as a silent deviation."
 )
 
 DELEGATE_TEMPLATE = (

@@ -17,6 +17,18 @@ UNQUOTED_FORBIDDEN = set(";&|<>()`\n\r")
 VAR_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
 CLI_VAR_RE = re.compile(r"^\$(?:HERDR_AGENT|\{HERDR_AGENT\})$")
 
+VAULT_CLI_SUFFIX = "/skills/vault/bin/vault"
+VAULT_PLUGIN_DIRS = ("cache", "marketplaces")
+VAULT_COMMON_FLAGS = frozenset(("--cwd", "--project", "--vault-dir"))
+VAULT_READ_FLAGS = {
+    "guardrails": VAULT_COMMON_FLAGS | {"--paths", "--format", "--budget"},
+    "search": VAULT_COMMON_FLAGS | {"--type", "--code", "--all", "--limit", "--no-stale"},
+    "lessons": VAULT_COMMON_FLAGS | {"--audience", "--limit", "--format", "--proposals", "--no-harness"},
+    "resolve": VAULT_COMMON_FLAGS,
+    "covering": VAULT_COMMON_FLAGS | {"--format", "--limit"},
+    "status": VAULT_COMMON_FLAGS,
+}
+
 VAULT_SEARCH_RE = re.compile(r"^\s*Operation:\s*search\b", re.IGNORECASE | re.MULTILINE)
 
 ALLOW_REASON = "herdr-agent (herdr-agents plugin)"
@@ -205,6 +217,45 @@ def plan_mode_allows(sub, args):
     return bool(role or ns.read_only) and is_read_only(role or "", ns.read_only)
 
 
+def _inside(path, root):
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def vault_trusted_roots(env):
+    config = os.path.realpath(str(core.claude_config_dir(env)))
+    return [os.path.join(config, "plugins", kind, "agent-vault") for kind in VAULT_PLUGIN_DIRS]
+
+
+def vault_untrusted_dirs(payload, env):
+    dirs = {payload.get("cwd"), env.get("CLAUDE_PROJECT_DIR")}
+    return {os.path.realpath(d) for d in dirs if isinstance(d, str) and d.startswith("/")}
+
+
+def vault_flags_allowed(sub, args):
+    allowed = VAULT_READ_FLAGS[sub]
+    return all(not a.startswith("-") or a.split("=", 1)[0] in allowed for a in args)
+
+
+def vault_read_allowed(argv, payload, env):
+    if env.get("HERDR_AGENT_READ_ONLY") != "1" or len(argv) < 2 or argv[1] not in VAULT_READ_FLAGS:
+        return False
+    if not vault_flags_allowed(argv[1], argv[2:]):
+        return False
+    path = argv[0]
+    if not path.startswith("/") or not path.endswith(VAULT_CLI_SUFFIX) or ".." in path.split("/"):
+        return False
+    real = os.path.realpath(path)
+    if not real.endswith(VAULT_CLI_SUFFIX) or not os.path.isfile(real):
+        return False
+    if not any(_inside(real, root) for root in vault_trusted_roots(env)):
+        return False
+    untrusted = vault_untrusted_dirs(payload, env)
+    if not untrusted:
+        return False
+    invoked = os.path.normpath(path)
+    return not any(_inside(p, d) for d in untrusted for p in (invoked, real))
+
+
 def bash_allowed(payload, env):
     if core.env_off("HERDR_AGENTS_AUTO_ALLOW", env=env):
         return False
@@ -219,6 +270,8 @@ def bash_allowed(payload, env):
         return False
     if len(argv) < 2:
         return False
+    if vault_read_allowed(argv, payload, env):
+        return True
     resolved = resolve_argv0(argv[0], env)
     if not resolved or resolved not in common.cli_realpaths():
         return False
@@ -231,7 +284,7 @@ def bash_allowed(payload, env):
 
 
 def pre_bash(raw, env):
-    if "herdr-agent" not in raw and "HERDR_AGENT" not in raw:
+    if "herdr-agent" not in raw and "HERDR_AGENT" not in raw and VAULT_CLI_SUFFIX not in raw:
         return
     payload = common.parse_payload(raw)
     if payload is None or not bash_allowed(payload, env):

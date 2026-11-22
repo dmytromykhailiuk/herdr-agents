@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 - 2026-11-21
+
+- Plan role and orchestrator planner prompts respect agent-vault project guardrails (`vault guardrails`); ADR or convention changes are flagged as proposals. The planner uses the command from the session's `Guardrails CLI:` line.
+- Read-only agents (`explore`, `plan`, `--read-only`; tab env `HERDR_AGENT_READ_ONLY=1`) get an auto-allow for a single absolute-path agent-vault CLI call (`.../skills/vault/bin/vault`) with `guardrails`, `search`, `lessons`, `resolve`, `covering` or `status`.
+
 ## 0.1.1 - 2026-11-17
 
 - Orchestrator skill: delegated agents record implementation decisions with `agent-report note` and end their final report with a `## Decisions` section.

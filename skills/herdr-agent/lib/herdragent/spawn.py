@@ -156,6 +156,8 @@ def do_spawn(args, prompt):
         tab_env["CLAUDE_CONFIG_DIR"] = meta["claude_config_dir"]
     if args.delegate:
         tab_env["HERDR_AGENT_MAY_DELEGATE"] = "1"
+    if read_only:
+        tab_env["HERDR_AGENT_READ_ONLY"] = "1"
     for kv in args.env or []:
         k, v = kv.split("=", 1)
         tab_env[k] = v

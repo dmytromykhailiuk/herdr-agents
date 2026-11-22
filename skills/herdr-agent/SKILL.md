@@ -45,7 +45,7 @@ session) and `HERDR_AGENT` (the CLI path).
 | role | what it is |
 |---|---|
 | `explore` | read-only research: Edit, Write, NotebookEdit, MultiEdit, Agent, Task, EnterPlanMode and ExitPlanMode are disabled; it reports findings with paths and lines |
-| `plan` | read-only like `explore`, and returns a step-by-step plan with critical files, trade-offs and risks |
+| `plan` | read-only like `explore`, and returns a step-by-step plan with critical files, trade-offs and risks, respecting the project's guardrails (needed ADR or convention changes are flagged as proposals) |
 
 - `--read-only` applies the same read-only preset to any role.
 - `--agent NAME` starts the agent as the Claude Code custom agent `NAME` (`claude --agent NAME`); the role
