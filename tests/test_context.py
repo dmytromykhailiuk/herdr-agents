@@ -89,6 +89,9 @@ class HerdrSectionTest(unittest.TestCase):
 
     def test_plan_mode_section_in_herdr_section(self):
         self.assertIn(context.plan_mode_section(CLI), context.herdr_section(CLI))
+        self.assertIn(context.plan_mode_section(CLI, False), context.herdr_section(CLI, planner=False))
+        self.assertIn("--kind planner --task <slug> --model opus --effort high", context.plan_mode_section(CLI))
+        self.assertNotIn("planner-orchestrator", context.plan_mode_section(CLI, False))
 
 
 class BuildContextTest(unittest.TestCase):
@@ -101,7 +104,8 @@ class BuildContextTest(unittest.TestCase):
         self.assertEqual(self.build(), body)
         self.assertEqual(self.build(HERDR_ENV="1"), body + "\n\n" + section)
         for off in ("off", "0", "false", "no", "OFF"):
-            self.assertEqual(self.build(CLAUDE_ORCHESTRATOR=off, HERDR_ENV="1"), section)
+            self.assertEqual(self.build(CLAUDE_ORCHESTRATOR=off, HERDR_ENV="1"),
+                             context.herdr_section(CLI, planner=False))
             self.assertEqual(self.build(CLAUDE_ORCHESTRATOR=off), "")
         self.assertEqual(self.build(CLAUDE_ORCHESTRATOR="on", HERDR_ENV="0"), body)
         self.assertEqual(self.build(CLAUDE_ORCHESTRATOR="", HERDR_ENV="1"), body + "\n\n" + section)

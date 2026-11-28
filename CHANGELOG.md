@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0 - 2026-11-28
+
+Integration 3. Compat: agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind`; older versions keep working through the legacy kind.
+
+- Agent kinds and an allow-list of who may launch whom (`policy.py`): orchestrator kinds `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify`; leaf kinds `readonly`, `writer`, `worker`, `vault`, `verifier`; plus `legacy`. `run`/`spawn` take `--kind`; the kind is inferred from the role or `--agent` when omitted. A forbidden launch is refused with exit 2. `HERDR_AGENT_MAX_DEPTH` and `--delegate` still apply to `main`, `legacy` and `worker` parents. The keeper kind is named `vault`.
+- `worker` agents lose `Edit,Write,NotebookEdit,MultiEdit`; `writer` keeps them. `HERDR_AGENTS_POLICY=legacy` restores the old worker tools.
+- Interactive agents (`--interactive`): the parent waits for `herdr-agent done --status <s> --result-file <f> [--path name=file]`, which writes `done.json`; `blocked`/`idle` never end the wait. Exit 5 on a dead agent, 7 after one automatic `continue` on an API error.
+- Focus and notifications (`--focus auto|always|never`): an interactive agent's tab is focused, focus returns to the parent when it closes, and a herdr notification fires when an unfocused agent is blocked or idle for 2 s. New `herdr.py` helpers `tab_focused`, `focus_tab`, `pane_tab`, `notify`; the fake herdr gained `tab focus` and `notification show`.
+- Stable artifacts: `.agent-session/<root_sid>/<slug>/` (added to `.git/info/exclude`), `--task SLUG`, `--artifacts-dir`, env `HERDR_ARTIFACTS_DIR`, `herdr-agent artifacts`, and `docs/TASKS-FORMAT.md` with a heading check of `plan.md` and `fix-tasks-*.md` at `done`.
+- Cascading close: ending an interactive agent closes its descendants (`close_tree`); `gc --orphans` closes agents whose parent is gone, `gc --artifacts` removes old session directories.
+- Hooks: write guard R8 (`pre-write`) lets orchestrator kinds write only inside `HERDR_ARTIFACTS_DIR` and fails closed. It does not cover writes made through Bash. `pre-exit-plan` approves ExitPlanMode once from a fresh plan-approval marker; auto-allow of `done` and `artifacts`; the Agent-tool redirect decides by kind; `kind_context` is injected into orchestrator sessions; plan mode allows `planner` and `research` kinds.
+- `herdr-agent setup` (manual install) registers the `pre-write` and `pre-exit-plan` hooks too, matching `hooks/hooks.json`; run `herdr-agent setup` again to upgrade an existing install. The pre-bash hook no longer auto-allows `gc --artifacts` (it deletes session directories) unless `--dry-run` is given. An interactive agent's `done` result honours `--json` (one JSON object with `id`, `status`, `result_file`, `paths`).
+- Seven orchestrator agent definitions (`triage-researcher`, `research-orchestrator`, `planner-orchestrator`, `design-orchestrator`, `critic-orchestrator`, `implementer-orchestrator`, `verify-orchestrator`); the `orchestrator` skill routes main to them (old flow outside Herdr or with integration < 3); the `herdr-agent` skill documents kinds, `done`, focus and artifacts.
+- `version --json` reports `integration: 3`.
+
 ## 0.1.2 - 2026-11-21
 
 - Plan role and orchestrator planner prompts respect agent-vault project guardrails (`vault guardrails`); ADR or convention changes are flagged as proposals. The planner uses the command from the session's `Guardrails CLI:` line.

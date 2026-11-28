@@ -1,0 +1,137 @@
+import os
+
+from .core import EXIT_USAGE, CliError
+
+TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, IMPLEMENTER, VERIFY = (
+    "triage", "research", "planner", "design", "critic", "implementer", "verify")
+READONLY, WRITER, WORKER, VAULT, VERIFIER = "readonly", "writer", "worker", "vault", "verifier"
+LEGACY = "legacy"
+MAIN = "main"
+
+ORCHESTRATOR_KINDS = (TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, IMPLEMENTER, VERIFY)
+LEAF_KINDS = (READONLY, WRITER, WORKER, VAULT, VERIFIER)
+ALL_KINDS = ORCHESTRATOR_KINDS + LEAF_KINDS + (LEGACY,)
+
+ALLOWED = {
+    MAIN: (WORKER, READONLY, VAULT, VERIFIER, TRIAGE, RESEARCH, PLANNER, DESIGN, IMPLEMENTER, VERIFY, LEGACY),
+    PLANNER: (RESEARCH, DESIGN, CRITIC, VAULT, READONLY),
+    TRIAGE: (READONLY, VAULT),
+    RESEARCH: (READONLY, VAULT),
+    DESIGN: (READONLY, VAULT),
+    CRITIC: (READONLY, VAULT),
+    IMPLEMENTER: (WRITER,),
+    VERIFY: (VERIFIER, VAULT),
+    LEGACY: (READONLY,),
+}
+
+DONE_STATUSES = {
+    TRIAGE: ("implement", "plan"),
+    RESEARCH: ("done",),
+    PLANNER: ("approved", "rejected", "cancelled"),
+    DESIGN: ("approved", "cancelled"),
+    CRITIC: ("done",),
+    IMPLEMENTER: ("done", "needs_plan", "failed"),
+    VERIFY: ("passed", "fixes_needed", "declined"),
+}
+DEFAULT_DONE_STATUSES = ("done",)
+FORMAT_CHECKED_STATUSES = ("approved", "fixes_needed")
+
+AGENT_KINDS = {
+    "triage-researcher": TRIAGE,
+    "research-orchestrator": RESEARCH,
+    "planner-orchestrator": PLANNER,
+    "design-orchestrator": DESIGN,
+    "critic-orchestrator": CRITIC,
+    "implementer-orchestrator": IMPLEMENTER,
+    "verify-orchestrator": VERIFY,
+}
+PLUGIN_PREFIX = "herdr-agents:"
+READONLY_ROLES = ("explore", "plan")
+VAULT_ROLES = ("vault-keeper", "vault-reviewer")
+VERIFIER_ROLES = ("vault-retro",)
+
+
+def _norm_role(role):
+    from .roles import sanitize_role
+    return sanitize_role(role) if role else ""
+
+
+def agent_kind(agent):
+    if not agent:
+        return None
+    name = agent[len(PLUGIN_PREFIX):] if agent.startswith(PLUGIN_PREFIX) else agent
+    return AGENT_KINDS.get(name)
+
+
+def validate_kind(kind):
+    if kind not in ALL_KINDS:
+        raise CliError(f"unknown --kind {kind!r} (allowed: {', '.join(ALL_KINDS)})", EXIT_USAGE)
+    return kind
+
+
+def infer_kind(role=None, agent=None, read_only=False, explicit_kind=None, delegate=False):
+    if explicit_kind:
+        return validate_kind(explicit_kind)
+    kind = agent_kind(agent)
+    if kind:
+        return kind
+    r = _norm_role(role)
+    if r in READONLY_ROLES or read_only:
+        return READONLY
+    if r in VAULT_ROLES or (agent or "").startswith("agent-vault:"):
+        return VAULT
+    if r.startswith("verify-") or r in VERIFIER_ROLES or (agent or "").startswith("agent-verify-loop:"):
+        return VERIFIER
+    if delegate:
+        return LEGACY
+    return WORKER
+
+
+def parent_kind(env=None):
+    env = os.environ if env is None else env
+    delegate = env.get("HERDR_AGENT_MAY_DELEGATE") == "1"
+    kind = env.get("HERDR_AGENT_KIND")
+    if kind:
+        kind = kind if kind in ALL_KINDS else WORKER
+        return LEGACY if delegate and kind in LEAF_KINDS else kind
+    try:
+        depth = int(env.get("HERDR_AGENT_DEPTH") or 0)
+    except ValueError:
+        depth = 0
+    if depth <= 0:
+        return MAIN
+    return LEGACY if delegate else WORKER
+
+
+def allowed_children(kind):
+    return ALLOWED.get(kind or MAIN, ())
+
+
+def may_spawn(parent, child):
+    return child in allowed_children(parent)
+
+
+def check_spawn(parent, child):
+    parent = parent or MAIN
+    if may_spawn(parent, child):
+        return
+    allowed = allowed_children(parent)
+    raise CliError(f"{parent} may not launch {child} (allowed: {', '.join(allowed) if allowed else 'none'})",
+                   EXIT_USAGE)
+
+
+def is_orchestrator(kind):
+    return kind in ORCHESTRATOR_KINDS
+
+
+def default_interactive(kind):
+    return is_orchestrator(kind)
+
+
+def done_statuses(kind):
+    return DONE_STATUSES.get(kind, DEFAULT_DONE_STATUSES)
+
+
+def legacy_policy(env=None):
+    env = os.environ if env is None else env
+    return env.get("HERDR_AGENTS_POLICY") == "legacy"

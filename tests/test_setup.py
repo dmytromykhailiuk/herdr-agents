@@ -10,7 +10,7 @@ from _base import LIB, REPO, IsolatedTestCase
 
 sys.path.insert(0, str(LIB))
 
-from herdragent import herdrconfig  # noqa: E402
+from herdragent import herdrconfig, setup  # noqa: E402
 
 FIXTURES = REPO / "tests" / "fixtures"
 
@@ -77,13 +77,28 @@ class HookPermsTest(SetupTestCase):
     def test_hooks_shape(self):
         self.setup_cmd("setup", "--only", "hook")
         cmds = self.hook_commands(self.settings_data())
-        self.assertEqual(len(cmds), 4)
+        self.assertEqual(len(cmds), 6)
         self.assertEqual(cmds[0], ("SessionStart", "^(startup|resume|clear|compact)$",
                                    f"'{self.cli}' hook session-start", 10))
         self.assertEqual(cmds[1], ("SessionEnd", "^(prompt_input_exit|logout)$",
                                    f"'{self.cli}' hook session-end", 5))
         self.assertEqual(cmds[2], ("PreToolUse", "^(Agent|Task)$", f"'{self.cli}' hook pre-agent", 5))
         self.assertEqual(cmds[3], ("PreToolUse", "^Bash$", f"'{self.cli}' hook pre-bash", 5))
+        self.assertEqual(cmds[4], ("PreToolUse", "^(Edit|Write|MultiEdit|NotebookEdit)$",
+                                   f"'{self.cli}' hook pre-write", 5))
+        self.assertEqual(cmds[5], ("PreToolUse", "^ExitPlanMode$", f"'{self.cli}' hook pre-exit-plan", 5))
+
+    def test_hooks_match_plugin_hooks_json(self):
+        plugin = json.loads((REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        bundled = set()
+        for event, groups in plugin.items():
+            for g in groups:
+                for h in g["hooks"]:
+                    name = h["command"].rsplit(" hook ", 1)[1]
+                    bundled.add((event, g["matcher"], name, h["timeout"]))
+        self.assertEqual(set(setup.HOOKS), bundled)
+        self.assertEqual(len(setup.HOOKS), len(bundled))
+        self.assertEqual(set(setup.HOOK_EVENTS), {h[0] for h in setup.HOOKS})
 
     def test_perms_rules(self):
         self.setup_cmd("setup", "--only", "perms")
@@ -115,7 +130,7 @@ class HookPermsTest(SetupTestCase):
         self.settings.write_text(json.dumps(foreign), encoding="utf-8")
         self.setup_cmd("setup", "--only", "hook,perms")
         data = self.settings_data()
-        self.assertEqual(len(self.hook_commands(data)), 3 + 4)
+        self.assertEqual(len(self.hook_commands(data)), 3 + len(setup.HOOKS))
         self.assertIn("Bash(ls *)", data["permissions"]["allow"])
         self.setup_cmd("setup", "--only", "hook,perms", "--uninstall")
         self.assertEqual(self.settings_data(), foreign)
@@ -133,7 +148,7 @@ class HookPermsTest(SetupTestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         data = self.settings_data()
         cmds = self.hook_commands(data)
-        self.assertEqual(len(cmds), 4)
+        self.assertEqual(len(cmds), 6)
         self.assertTrue(all(str(moved) in c[2] for c in cmds))
         self.assertFalse(any(str(self.cli) in r for r in data["permissions"]["allow"]))
 
@@ -166,7 +181,7 @@ class HookPermsTest(SetupTestCase):
         self.assertNotIn("hooks", data)
         self.assertTrue(data["permissions"]["allow"])
         p = self.setup_cmd("setup", "--only", "hook", "--force", cli=cli)
-        self.assertEqual(len(self.hook_commands(self.settings_data())), 4)
+        self.assertEqual(len(self.hook_commands(self.settings_data())), len(setup.HOOKS))
 
     def test_project_scope(self):
         repo = self.root / "repo"
@@ -176,7 +191,7 @@ class HookPermsTest(SetupTestCase):
                               capture_output=True, text=True, cwd=str(repo), timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         target = repo / ".claude" / "settings.json"
-        self.assertEqual(len(self.hook_commands(json.loads(target.read_text(encoding="utf-8")))), 4)
+        self.assertEqual(len(self.hook_commands(json.loads(target.read_text(encoding="utf-8")))), len(setup.HOOKS))
         self.assertFalse(self.settings.exists())
         self.assertFalse((self.data_dir / "herdr-plugin").exists())
 

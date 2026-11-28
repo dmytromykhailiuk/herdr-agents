@@ -1,6 +1,6 @@
 ---
 name: herdr-agent
-description: Run Claude sub-agents as real interactive Claude sessions, each in its own Herdr tab that closes automatically when the agent finishes, with the result returned through a file (never scraped from the terminal). Inside Herdr this replaces the built-in Agent tool, including the Explore/Plan agents in plan mode (read-only roles explore and plan). Use when running inside Herdr, or when the user asks for sub-agents/delegation "in herdr", "in a separate tab" or "visible agents". Requires HERDR_ENV=1.
+description: Run Claude sub-agents as real interactive Claude sessions, each in its own Herdr tab that closes automatically when the agent finishes, with the result returned through a file (never scraped from the terminal). Inside Herdr this replaces the built-in Agent tool, including the Explore/Plan agents in plan mode (read-only roles explore and plan). Use when running inside Herdr, or when the user asks for sub-agents/delegation "in herdr", "in a separate tab" or "visible agents". Also runs the interactive specialized orchestrators (`--kind`, `--interactive`, `done`, `artifacts`). Requires HERDR_ENV=1.
 ---
 
 # herdr-agent
@@ -13,6 +13,7 @@ label and its directory `$TMPDIR/herdr-agents/<id>/` (`meta.json`, `prompt.md`,
 `result.md`, `turns.jsonl`). A Stop hook, installed only for that agent through a
 per-agent `--settings` file, writes the final message atomically to `result.md`.
 The directory is deleted after a successful run unless `--keep-files` is passed.
+Interactive agents finish only through `done`, which writes `done.json` there (see Interactive agents).
 
 Check `test "$HERDR_ENV" = 1` first. If it fails, say so and fall back to the Agent tool.
 
@@ -27,7 +28,9 @@ success the tab is closed and the files are removed.
 
 `--json` output includes `session_id` (the agent's Claude session), and every agent tab gets
 `HERDR_PARENT_SESSION_ID` (the spawning session's `CLAUDE_CODE_SESSION_ID`), `HERDR_ROOT_SESSION_ID` (the depth-0 root
-session) and `HERDR_AGENT` (the CLI path).
+session) and `HERDR_AGENT` (the CLI path). It also gets `HERDR_AGENT_KIND` (its kind), `HERDR_AGENT_PARENT_ID` (the
+parent agent's id, empty under the main session), `HERDR_AGENT_INTERACTIVE` (`1` for interactive agents) and, for
+orchestrators and their descendants, `HERDR_ARTIFACTS_DIR` (the task's artifacts directory).
 
 - The Bash tool times out after 10 minutes, so run anything that may take longer
   with `run_in_background: true`. You are notified when it exits, and the output
@@ -35,7 +38,9 @@ session) and `HERDR_AGENT` (the CLI path).
 - Use `--prompt -` for stdin or `--prompt-file PATH` for long prompts.
 - Use `--env KEY=VAL` (repeatable, also on `spawn`) to set extra environment variables in the agent's tab.
   `HERDR_*` keys are reserved and rejected.
-- Use `--cwd DIR` for another directory. Use `--focus` only when the user wants to
+- Use `--cwd DIR` for another directory.
+- `--focus auto|always|never`: `auto` (the default for interactive agents) focuses the new tab only when the
+  caller's tab is focused; non-interactive agents default to `never`. Use `always` only when the user wants to
   watch the agent.
 
 ## Roles, read-only agents and custom agents
@@ -53,16 +58,96 @@ session) and `HERDR_AGENT` (the CLI path).
 - Read-only agents still run in auto permission mode; they are not started in plan mode, because a sub-agent in
   plan mode would end its turn on an ExitPlanMode dialog.
 
+## Kinds and the allow-list
+
+Every agent has a kind. Who may launch whom is decided by the kind graph, not by a depth number:
+
+| kind | what it is |
+|---|---|
+| `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify` | specialized orchestrators: interactive, never edit project files, write only inside `HERDR_ARTIFACTS_DIR` (a hook enforces it) |
+| `readonly` | read-only research (the `explore`/`plan` roles, `--read-only`) |
+| `writer` | edits project files; only the Implementer launches writers; writers delegate to nobody |
+| `worker` | an ordinary agent (commands, lookups): Edit, Write, NotebookEdit and MultiEdit are disabled |
+| `verifier` | verification agents (roles `verify-*`) |
+| `legacy` | an agent started with `--delegate` and no kind (the 0.1 behavior) |
+
+Knowledge-base keeper agents get their own leaf kind automatically from their role or agent name.
+
+| parent | may launch |
+|---|---|
+| main session | `worker`, `readonly`, `verifier`, `legacy`, `triage`, `research`, `planner`, `design`, `implementer`, `verify`, keeper agents |
+| `planner` | `research`, `design`, `critic`, `readonly`, keeper agents |
+| `triage`, `research`, `design`, `critic` | `readonly`, keeper agents |
+| `implementer` | `writer` |
+| `verify` | `verifier`, keeper agents |
+| `legacy` | `readonly` |
+| leaf kinds | nobody |
+
+- The kind comes from `--kind KIND`, else from `--agent herdr-agents:<name>` (for example
+  `herdr-agents:planner-orchestrator` → `planner`), else from the role (`explore`/`plan`/`--read-only` →
+  `readonly`, `verify-*` → `verifier`), else `--delegate` → `legacy`, else `worker`.
+- A launch outside the table is refused with exit 2 and a message that names the allowed kinds (for example
+  "planner may not launch planner (allowed: …)"). `HERDR_*` keys in `--env` are refused, so a kind cannot be forged.
+- `HERDR_AGENTS_POLICY=legacy` in the caller's environment gives `worker` agents their edit tools back (emergency
+  escape).
+
+## Interactive agents
+
+Orchestrator kinds are interactive automatically; `--interactive` makes any other agent interactive.
+
+- The agent talks to the user directly in its tab (AskUserQuestion, new messages at any time). The end of a turn,
+  a question or a dialog does not finish it, and none of them reaches the parent: `run`/`wait` stay silent and
+  never return exit 3 for it.
+- When the agent's tab is not focused and it waits for the user (a question, a dialog, or an idle turn without
+  `done`), the user gets a Herdr notification.
+- The agent finishes only with
+  `$HA done --status STATUS --result-file ABS [--path NAME=ABS]...`. The status must be one of its kind's
+  statuses, the result file must exist, be absolute and lie outside the herdr-agents state directory. For
+  `planner`/`approved` and `verify`/`fixes_needed` the file must follow the tasks format (`docs/TASKS-FORMAT.md`
+  in the plugin); `done` lists the missing parts otherwise.
+- The parent's `run` (or `wait`, `send --wait`) then prints exactly one JSON line
+  `{"status": …, "result_file": …, "paths": {…}}` and never the file's contents, closes the agent's descendants and
+  its tab, and returns focus to the parent's tab when the closed tab was focused.
+
+| kind | `done` statuses |
+|---|---|
+| `triage` | `implement`, `plan` |
+| `research`, `critic` | `done` |
+| `planner` | `approved`, `rejected`, `cancelled` |
+| `design` | `approved`, `cancelled` |
+| `implementer` | `done`, `needs_plan`, `failed` |
+| `verify` | `passed`, `fixes_needed`, `declined` |
+| other interactive agents | `done` |
+
+Run interactive agents with `run_in_background: true` and no timeout (`--timeout` defaults to 0): they wait for the
+user and outlast the 10-minute Bash limit.
+
+## Artifacts
+
+Results of orchestrators live in a stable task directory that survives the tabs closing:
+`<git toplevel or cwd>/.agent-session/<root session id>/<task slug>/`. `.agent-session/` is appended once to
+`.git/info/exclude`, so nothing ends up in git and no tracked `.gitignore` changes.
+
+- `--task SLUG` on `run`/`spawn` of an orchestrator selects the task directory; every orchestrator of one task
+  gets the same slug. Descendants inherit `HERDR_ARTIFACTS_DIR` from their parent.
+- `$HA artifacts [--task SLUG]` prints the directory (creating it when needed).
+- Inside it: `triage.md`, `research/<slug>.md`, `plan.md`, `mockups/`, `critic-<n>.md`, `implementation-<n>.md`,
+  `verify-<n>.md`, `fix-tasks-<n>.md`, `prompts/`.
+
 ## Plan mode
 
 Inside Herdr the built-in Agent tool is replaced by herdr-agent, plan mode included (a hook blocks the Agent tool
-and names the command to run instead). The read-only roles are the plan-mode equivalents of the built-in agents
-and do not violate plan mode:
+and names the command to run instead). In plan mode the main session hands the plan to the Planner orchestrator,
+whose writes are limited to the artifacts directory:
+
+- Planner → `$HA run planner --agent herdr-agents:planner-orchestrator --kind planner --task <slug> --model opus --effort high --prompt-file <file>`
+- When it returns `approved`, a hook allows the next ExitPlanMode once without a second dialog.
+
+The read-only roles stay the plan-mode equivalents of the built-in agents and do not violate plan mode:
 
 - Explore → `$HA run explore --model <m> --prompt-file <file>`
-- Plan → `$HA run plan --delegate --model opus --prompt-file <file>`
-
-The main session writes the plan file itself from the result, then calls ExitPlanMode.
+- Plan (old flow, no approval in a tab) → `$HA run plan --delegate --model opus --prompt-file <file>`; the main
+  session writes the plan file itself from the result, then calls ExitPlanMode.
 
 ## Run agents in parallel
 
@@ -75,10 +160,10 @@ separate notifications and outputs.
 
 | code | status | action |
 |---|---|---|
-| 0 | done | use the stdout result |
-| 3 | blocked | the agent is waiting on a dialog (permission, folder trust). Show the user the snapshot from stderr and ask how to answer. Then `$HA keys <id> <keys>` (e.g. `enter`, `down enter`, `esc`, `2 enter`) and `$HA wait <id> --close` |
+| 0 | done | use the stdout result (interactive agents: the JSON line from `done`) |
+| 3 | blocked | the agent is waiting on a dialog (permission, folder trust). Show the user the snapshot from stderr and ask how to answer. Then `$HA keys <id> <keys>` (e.g. `enter`, `down enter`, `esc`, `2 enter`) and `$HA wait <id> --close`. Never returned for interactive agents: the user answers in their tab |
 | 4 | timeout | still running. `$HA wait <id> --close` later |
-| 5 | dead | the user closed the tab or Claude exited. Report it; the result is lost |
+| 5 | dead | the user closed the tab or Claude exited. Its descendants are closed too. Report it; the result is lost (an interactive agent can be restarted with the same `--task`, its artifacts are kept) |
 | 6 | no_result | the agent went idle without a final message. `$HA screen <id>`, then decide |
 | 7 | api_error | the turn ended on a Claude Code API error ("API Error: …", e.g. the computer slept or the connection dropped), not a result. If the session was still alive, the CLI already sent one automatic `continue`; exit 7 means that turn also ended on an API error or the continue could not be delivered (see stderr). The tab and files are kept. Resume with `$HA send <id> --prompt continue --wait --close` (or, if the tab is gone, `claude --resume <session id>` in the agent's cwd, prefixed with `CLAUDE_CONFIG_DIR=<dir>` when stderr shows one). Never treat it as the agent's answer |
 | 1 | error/busy | read stderr. `busy` means the agent is mid-turn: wait before sending |
@@ -113,15 +198,20 @@ picking up the previous turn's answer.
 
 `$HA list` (all agents plus live state), `$HA status <id>`, `$HA result <id>`,
 `$HA screen <id>`, `$HA gc [--older-than H] [--dry-run]` (removes directories of
-agents whose tabs are gone; never closes live tabs unless `--close-idle` is passed),
-`$HA path` (the CLI's absolute path), `$HA version [--json]`.
+agents whose tabs are gone; never closes live tabs unless `--close-idle` is passed; `--orphans` closes live agents
+whose parent agent is gone; `--artifacts` removes session directories
+(`.agent-session/<root session id>/`, with all their task directories) older than `--older-than` hours),
+`$HA path` (the CLI's absolute path), `$HA version [--json]` (`integration` 3 or later has kinds, interactive agents
+and artifacts).
+`$HA close <id>` also closes the agent's descendants, deepest first.
 
 ## Writing the prompt
 
 The agent sees nothing from this conversation. Give it the goal, absolute paths,
 constraints, and the shape of the answer you want back. Its system prompt already
-tells it that its final message is the deliverable. For large outputs, ask for a
-concise summary plus file paths, not a dump of everything.
+tells it that its final message is the deliverable (interactive agents: that it finishes
+with `done` and a result file). For large outputs, ask for a concise summary plus file
+paths, not a dump of everything.
 
 ## Model and effort
 
@@ -145,19 +235,24 @@ concise summary plus file paths, not a dump of everything.
   Dialogs that still appear remain the user's decision (see above).
 - Narrow tools and MCP for focused agents: `-- --allowedTools Read Grep Glob --strict-mcp-config`.
   `--disallowedTools` after `--` is merged with the role's disabled tools.
-- Depth limit: `HERDR_AGENT_MAX_DEPTH`, default 2. A sub-agent may spawn its own sub-agents only when its parent
-  started it with `--delegate`. Use that only for broad read-only work (planning, research, investigation). Its
-  sub-agents run one level deeper, cannot delegate further, and must not edit project files. Without
-  `--delegate`, a sub-agent's spawn attempt is refused.
-- The herdr-agents plugin auto-allows `$HA` commands (except `keys`) without a permission prompt; in plan mode
-  only the read-only roles and read-only subcommands are auto-allowed, with full option names and no extra claude args
-  after `--`.
+- Kinds: the allow-list above decides who may launch whom; the graph itself bounds the nesting (at most main →
+  planner → research → readonly).
+- Depth limit for `legacy` and `worker` agents: `HERDR_AGENT_MAX_DEPTH`, default 2. A sub-agent without a kind may
+  spawn its own sub-agents only when its parent started it with `--delegate`. Use that only for broad read-only
+  work (planning, research, investigation). Its sub-agents run one level deeper, cannot delegate further, and must
+  not edit project files. Without `--delegate`, a sub-agent's spawn attempt is refused.
+- Options are matched by their full names only; abbreviations are refused.
+- The herdr-agents plugin auto-allows `$HA` commands (except `keys`) without a permission prompt, including `done`
+  and `artifacts`; in plan mode only the read-only roles, the Planner and Research orchestrators and read-only
+  subcommands are auto-allowed, with full option names and no extra claude args after `--`.
 
 ## Restore after a Herdr restart
 
 Agents and main Claude sessions started with extra flags or a `CLAUDE_CONFIG_DIR` are recorded at launch. After a
 Herdr server restart, the bundled Herdr plugin relaunches them with their original flags and env.
-`$HA herdr status` lists the records and how each one currently matches a pane.
+`$HA herdr status` lists the records and how each one currently matches a pane. Relaunched agents keep their kind
+and artifacts directory. A background `run` in the main session dies with the restart; an interactive agent's
+`done.json` stays in its directory, so `$HA wait <id> --close` picks up a result written in the meantime.
 
 ## Setup and diagnostics
 

@@ -13,6 +13,7 @@ MUTATING = {
     ("tab", "create"), ("tab", "close"), ("pane", "close"), ("pane", "send-keys"),
     ("agent", "start"), ("agent", "prompt"), ("agent", "send-keys"),
     ("plugin", "link"), ("plugin", "unlink"), ("server", "reload-config"),
+    ("tab", "focus"), ("notification", "show"),
 }
 
 DEFAULTS = {
@@ -32,6 +33,10 @@ DEFAULTS = {
     "screen_rows": 0,
     "api_error_first_turn": False,
     "tab_create_error": None,
+    "focused_tab": None,
+    "notification_client": True,
+    "notification_error": None,
+    "notifications": [],
     "server_running": True,
     "integration_status": "claude: current (v10) (~/.claude/hooks/herdr-agent-state.sh)\n",
     "sessions": [{"default": True, "name": "default", "running": True}],
@@ -88,10 +93,10 @@ def envelope_id(argv):
     return "cli:" + ":".join(a.replace("-", "_") for a in argv[:2])
 
 
-def public_pane(p):
+def public_pane(p, state=None):
     out = {
         "cwd": p["cwd"],
-        "focused": False,
+        "focused": bool(state) and state.get("focused_tab") == p["tab_id"],
         "foreground_cwd": p["cwd"],
         "pane_id": p["pane_id"],
         "revision": p.get("revision", 0),
@@ -111,8 +116,8 @@ def public_pane(p):
     return out
 
 
-def public_agent(p):
-    out = public_pane(p)
+def public_agent(p, state=None):
+    out = public_pane(p, state)
     out["interactive_ready"] = p.get("agent_status") != "blocked"
     out["state_change_seq"] = p.get("revision", 0)
     if p.get("agent_name"):
@@ -130,7 +135,7 @@ def public_tab(state, t):
             break
     return {
         "agent_status": status,
-        "focused": False,
+        "focused": state.get("focused_tab") == t["tab_id"],
         "label": t.get("label", ""),
         "number": t["number"],
         "pane_count": len(panes),
@@ -310,7 +315,9 @@ def cmd_tab_create(state, args):
            "number": 1 + len(state["tabs"])}
     state["tabs"][tab["tab_id"]] = tab
     pane = new_pane(state, tab, v.get("--cwd") or os.getcwd(), env)
-    return {"tab": public_tab(state, tab), "root_pane": public_pane(pane), "type": "tab_created"}
+    if v.get("--focus"):
+        state["focused_tab"] = tab["tab_id"]
+    return {"tab": public_tab(state, tab), "root_pane": public_pane(pane, state), "type": "tab_created"}
 
 
 def cmd_tab_get(state, args):
@@ -322,15 +329,35 @@ def cmd_tab_close(state, args):
     for pid in [p["pane_id"] for p in state["panes"].values() if p["tab_id"] == tab["tab_id"]]:
         del state["panes"][pid]
     del state["tabs"][tab["tab_id"]]
+    if state.get("focused_tab") == tab["tab_id"]:
+        state["focused_tab"] = None
     return {"type": "ok"}
 
 
+def cmd_tab_focus(state, args):
+    tab = find_tab(state, args[0])
+    state["focused_tab"] = tab["tab_id"]
+    return {"tab": public_tab(state, tab), "type": "tab_focused"}
+
+
+def cmd_notification_show(state, args):
+    v, _, _, pos = opts(args, ("--body", "--sound"))
+    if not pos:
+        raise Fail("usage", "notification show needs a title", 2)
+    if state["notification_error"]:
+        raise Fail(**state["notification_error"])
+    shown = bool(state["notification_client"])
+    state["notifications"].append({"title": pos[0], "body": v.get("--body"), "sound": v.get("--sound"),
+                                   "shown": shown})
+    return {"reason": "shown" if shown else "disabled", "shown": shown, "type": "notification_show"}
+
+
 def cmd_pane_get(state, args):
-    return {"pane": public_pane(find_pane(state, args[0])), "type": "pane_info"}
+    return {"pane": public_pane(find_pane(state, args[0]), state), "type": "pane_info"}
 
 
 def cmd_pane_list(state, args):
-    return {"panes": [public_pane(p) for p in state["panes"].values()], "type": "pane_list"}
+    return {"panes": [public_pane(p, state) for p in state["panes"].values()], "type": "pane_list"}
 
 
 def cmd_pane_close(state, args):
@@ -339,6 +366,8 @@ def cmd_pane_close(state, args):
     tab = state["tabs"].get(pane["tab_id"])
     if tab and not any(p["tab_id"] == tab["tab_id"] for p in state["panes"].values()):
         del state["tabs"][tab["tab_id"]]
+        if state.get("focused_tab") == tab["tab_id"]:
+            state["focused_tab"] = None
     return {"type": "ok"}
 
 
@@ -360,11 +389,12 @@ def cmd_pane_read(state, args):
 
 
 def cmd_agent_get(state, args):
-    return {"agent": public_agent(find_agent(state, args[0])), "type": "agent_info"}
+    return {"agent": public_agent(find_agent(state, args[0]), state), "type": "agent_info"}
 
 
 def cmd_agent_list(state, args):
-    return {"agents": [public_agent(p) for p in state["panes"].values() if p.get("agent")], "type": "agent_list"}
+    return {"agents": [public_agent(p, state) for p in state["panes"].values() if p.get("agent")],
+            "type": "agent_list"}
 
 
 def cmd_agent_read(state, args):
@@ -413,7 +443,7 @@ def cmd_agent_start(state, args):
         raise Fail("agent_not_ready", f"agent {name} did not become ready: blocked on a dialog")
     pane["agent_status"] = "idle"
     pane["revision"] += 1
-    return {"agent": public_agent(pane), "type": "agent_started"}
+    return {"agent": public_agent(pane, state), "type": "agent_started"}
 
 
 def cmd_agent_prompt(state, args):

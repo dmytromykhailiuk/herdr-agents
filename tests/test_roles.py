@@ -8,6 +8,8 @@ sys.path.insert(0, str(LIB))
 from herdragent import roles  # noqa: E402
 
 RO = "Edit,Write,NotebookEdit,MultiEdit,Agent,Task,EnterPlanMode,ExitPlanMode"
+WORKER_RO = "Edit,Write,NotebookEdit,MultiEdit"
+ORCH_RO = "Edit,NotebookEdit,MultiEdit"
 
 
 def build(role="worker", **kw):
@@ -104,6 +106,83 @@ class RolesTest(unittest.TestCase):
         self.assertEqual(roles.sanitize_role("Code Reviewer!"), "code-reviewer")
         self.assertEqual(roles.sanitize_role("123"), "agent")
         self.assertEqual(roles.sanitize_role("plugin:my-agent"), "plugin-my-agent")
+
+
+class KindRolesTest(unittest.TestCase):
+    def prompt(self, args):
+        return flag_values(args, "--append-system-prompt")[0]
+
+    def test_worker_cannot_write(self):
+        args = build("general", kind="worker", env={})
+        self.assertEqual(flag_values(args, "--disallowedTools"), [WORKER_RO])
+        self.assertEqual(self.prompt(args), roles.SYSTEM_PROMPT)
+
+    def test_worker_legacy_policy_escape(self):
+        args = build("general", kind="worker", env={"HERDR_AGENTS_POLICY": "legacy"})
+        self.assertNotIn("--disallowedTools", args)
+
+    def test_worker_merges_user_disallowed(self):
+        args = build("general", kind="worker", env={}, user_args=["--disallowedTools", "WebFetch"])
+        self.assertEqual(flag_values(args, "--disallowedTools"), [WORKER_RO + ",WebFetch"])
+
+    def test_writer_unrestricted_with_writer_prompt(self):
+        args = build("general", kind="writer")
+        self.assertNotIn("--disallowedTools", args)
+        prompt = self.prompt(args)
+        self.assertIn(roles.WRITER_PROMPT, prompt)
+        self.assertIn("Do not leave comments in code", prompt)
+        self.assertIn("Do not delegate", prompt)
+
+    def test_readonly_kind(self):
+        args = build("general", kind="readonly")
+        self.assertEqual(flag_values(args, "--disallowedTools"), [RO])
+        self.assertIn(roles.READONLY_PROMPT, self.prompt(args))
+
+    def test_kind_overrides_role_based_read_only(self):
+        args = build("plan", kind="planner", interactive=True)
+        self.assertEqual(flag_values(args, "--disallowedTools"), [ORCH_RO])
+        prompt = self.prompt(args)
+        self.assertNotIn(roles.READONLY_PROMPT, prompt)
+        self.assertNotIn(roles.PLAN_PROMPT, prompt)
+        self.assertIn(roles.PLAN_PROMPT, self.prompt(build("plan", kind="readonly")))
+
+    def test_vault_verifier_legacy_unrestricted(self):
+        for kind in ("vault", "verifier", "legacy"):
+            self.assertNotIn("--disallowedTools", build("x", kind=kind), kind)
+
+    def test_orchestrator_prompt(self):
+        args = build(agent="herdr-agents:planner-orchestrator", role="planner-orchestrator", kind="planner",
+                     interactive=True)
+        self.assertEqual(flag_values(args, "--disallowedTools"), [ORCH_RO])
+        prompt = self.prompt(args)
+        self.assertNotIn(roles.SYSTEM_PROMPT, prompt)
+        self.assertIn("`'/opt/x y/herdr-agent' done --status <STATUS> --result-file <ABSOLUTE_PATH>", prompt)
+        self.assertIn("allowed statuses: approved, rejected, cancelled.", prompt)
+        self.assertIn("Kinds you may launch: research, design, critic, vault, readonly;", prompt)
+        self.assertIn("`'/opt/x y/herdr-agent' run <role> --kind <kind>", prompt)
+        self.assertIn("$HERDR_ARTIFACTS_DIR", prompt)
+        self.assertNotIn(roles.DELEGATE_TEMPLATE[:40], prompt)
+
+    def test_orchestrator_prompt_ignores_legacy_delegate(self):
+        prompt = self.prompt(build("x", kind="implementer", interactive=True, delegate=True))
+        self.assertIn("Kinds you may launch: writer;", prompt)
+        self.assertNotIn("read-only subtasks", prompt)
+
+    def test_interactive_non_orchestrator(self):
+        prompt = self.prompt(build("general", kind="worker", interactive=True, env={}))
+        self.assertIn("allowed statuses: done.", prompt)
+        self.assertNotIn("Kinds you may launch", prompt)
+
+    def test_every_orchestrator_lists_its_kinds_and_statuses(self):
+        from herdragent import policy
+        for kind in policy.ORCHESTRATOR_KINDS:
+            prompt = self.prompt(build("x", kind=kind, interactive=True))
+            self.assertIn("allowed statuses: " + ", ".join(policy.DONE_STATUSES[kind]) + ".", prompt)
+            self.assertIn("Kinds you may launch: " + ", ".join(policy.ALLOWED[kind]) + ";", prompt)
+
+    def test_no_kind_keeps_legacy_behaviour(self):
+        self.assertNotIn("--disallowedTools", build("general"))
+        self.assertEqual(flag_values(build("explore"), "--disallowedTools"), [RO])
 
 
 class RolesCliTest(IsolatedTestCase):

@@ -75,6 +75,44 @@ def tab_info(tab_id):
         raise
 
 
+def tab_focused(tab_id):
+    try:
+        info = tab_info(tab_id)
+    except HerdrError:
+        return False
+    return bool(info and info.get("focused"))
+
+
+def focus_tab(tab_id):
+    if not tab_id:
+        return False
+    try:
+        herdr("tab", "focus", tab_id, timeout=15)
+        return True
+    except HerdrError as e:
+        log(f"tab focus {tab_id} failed: {e}")
+        return False
+
+
+def pane_tab(pane_id):
+    if not pane_id:
+        return None
+    try:
+        pane = herdr("pane", "get", pane_id, timeout=15).get("pane") or {}
+    except HerdrError:
+        return None
+    return pane.get("tab_id") or None
+
+
+def notify(title, body, sound="request"):
+    try:
+        res = herdr("notification", "show", title, "--body", body, "--sound", sound, timeout=15)
+    except HerdrError as e:
+        log(f"notification failed: {e}")
+        return False
+    return bool(res.get("shown"))
+
+
 def pane_list(timeout=15):
     return herdr("pane", "list", timeout=timeout).get("panes") or []
 

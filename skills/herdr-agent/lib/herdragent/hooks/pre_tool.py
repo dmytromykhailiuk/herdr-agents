@@ -11,8 +11,11 @@ DEFAULT_MODELS = {"explore": "haiku", "plan": "opus"}
 PROMPT_MAX_AGE_S = 7 * 24 * 3600
 
 ALLOWED_SUBCOMMANDS = frozenset(("run", "spawn", "wait", "send", "status", "result", "list", "screen", "close", "gc",
-                                 "path", "version"))
+                                 "path", "version", "done", "artifacts"))
 PLAN_MODE_READ = frozenset(("wait", "status", "result", "list", "screen", "path", "version"))
+PLAN_MODE_KINDS = frozenset(("planner", "research"))
+WRITE_TOOLS = frozenset(("Edit", "Write", "MultiEdit", "NotebookEdit"))
+WRITE_PATH_KEYS = {"NotebookEdit": "notebook_path"}
 UNQUOTED_FORBIDDEN = set(";&|<>()`\n\r")
 VAR_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
 CLI_VAR_RE = re.compile(r"^\$(?:HERDR_AGENT|\{HERDR_AGENT\})$")
@@ -52,10 +55,14 @@ def should_redirect(tool_input, env):
         return False
     if core.env_off("HERDR_AGENTS_REDIRECT", env=env) or common.is_sdk(env):
         return False
-    depth = core.agent_depth(env)
-    if depth != 0 and not (depth >= 1 and env.get("HERDR_AGENT_MAY_DELEGATE") == "1"):
+    if core.agent_depth(env) != 0 and not may_delegate(env):
         return False
     return (tool_input.get("subagent_type") or "") not in passthrough_types(env)
+
+
+def may_delegate(env):
+    from .. import policy
+    return bool(policy.allowed_children(policy.parent_kind(env)))
 
 
 def role_args(subagent_type, env):
@@ -64,6 +71,8 @@ def role_args(subagent_type, env):
     if t == "Explore":
         return "explore", ["explore"]
     if t == "Plan":
+        if env.get("HERDR_AGENT_KIND"):
+            return "plan", ["plan"]
         if core.agent_depth(env) + 1 < core.max_depth(env):
             return "plan", ["plan", "--delegate"]
         return "plan", ["plan"]
@@ -212,9 +221,17 @@ def plan_mode_allows(sub, args):
         return False
     if (ns.permission_mode or "") not in PLAN_MODE_PERMISSION_MODES:
         return False
+    from .. import policy
     from ..roles import is_read_only
+    explicit = getattr(ns, "kind", None)
+    try:
+        kind = policy.infer_kind(ns.role, ns.agent, ns.read_only, explicit, ns.delegate)
+    except core.CliError:
+        return False
+    if kind in PLAN_MODE_KINDS:
+        return True
     role = ns.role or ns.agent
-    return bool(role or ns.read_only) and is_read_only(role or "", ns.read_only)
+    return bool(role or ns.read_only) and is_read_only(role or "", ns.read_only, explicit)
 
 
 def _inside(path, root):
@@ -256,6 +273,13 @@ def vault_read_allowed(argv, payload, env):
     return not any(_inside(p, d) for d in untrusted for p in (invoked, real))
 
 
+def gc_allowed(args):
+    ns, extra = parse_cli(["gc", *args])
+    if ns is None or ns.cmd != "gc" or extra:
+        return False
+    return not ns.artifacts or ns.dry_run
+
+
 def bash_allowed(payload, env):
     if core.env_off("HERDR_AGENTS_AUTO_ALLOW", env=env):
         return False
@@ -278,6 +302,8 @@ def bash_allowed(payload, env):
     sub = argv[1]
     if sub not in ALLOWED_SUBCOMMANDS:
         return False
+    if sub == "gc" and not gc_allowed(argv[2:]):
+        return False
     if payload.get("permission_mode") == "plan":
         return plan_mode_allows(sub, argv[2:])
     return True
@@ -296,6 +322,64 @@ def pre_bash(raw, env):
     }})
 
 
+def write_target(payload):
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return None
+    value = tool_input.get(WRITE_PATH_KEYS.get(payload.get("tool_name"), "file_path"))
+    return value if isinstance(value, str) and value else None
+
+
+def artifacts_root(env):
+    from ..artifacts import DIRNAME, ENV_DIR
+    value = env.get(ENV_DIR) or ""
+    if not os.path.isabs(value):
+        return None
+    real = os.path.realpath(value)
+    return real if DIRNAME in real.split(os.sep) else None
+
+
+def write_decision(payload, env):
+    root = artifacts_root(env)
+    if root is None:
+        return "deny", ("Orchestrators may write files only inside their artifacts directory, and "
+                        "HERDR_ARTIFACTS_DIR is not set. Delegate code changes to a writer agent.")
+    target = write_target(payload)
+    if target is None or not os.path.isabs(target):
+        return "deny", f"Orchestrators may write only absolute paths inside {root}."
+    from ..artifacts import is_inside
+    if not is_inside(target, root):
+        return "deny", (f"Orchestrators may write only inside the artifacts directory {root}; "
+                        f"{target} is outside it. Delegate code changes to a writer agent.")
+    return "allow", f"orchestrator artifacts directory ({ALLOW_REASON})"
+
+
+def guards_writes(env):
+    from .. import policy
+    return policy.is_orchestrator(env.get("HERDR_AGENT_KIND"))
+
+
+def pre_write(raw, env):
+    if not guards_writes(env):
+        return
+    try:
+        payload = common.parse_payload(raw)
+        if payload is None:
+            decision, reason = "deny", "Unreadable hook payload; the orchestrator write guard fails closed."
+        else:
+            decision, reason = write_decision(payload, env)
+    except Exception as e:
+        core.log(f"pre-write: {e!r}")
+        decision, reason = "deny", "The orchestrator write guard failed; writing is refused."
+    if decision == "allow" and core.env_off("HERDR_AGENTS_AUTO_ALLOW", env=env):
+        return
+    common.emit({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": decision,
+        "permissionDecisionReason": reason,
+    }})
+
+
 def main(argv=None):
     argv = list(argv or [])
     name = argv[0] if argv else ""
@@ -306,6 +390,8 @@ def main(argv=None):
         raw = common.read_stdin()
         if name == "pre-bash":
             pre_bash(raw, env)
+        elif name == "pre-write":
+            pre_write(raw, env)
         elif name == "pre-agent":
             payload = common.parse_payload(raw)
             if payload is not None:

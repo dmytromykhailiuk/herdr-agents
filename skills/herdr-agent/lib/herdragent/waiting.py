@@ -1,10 +1,13 @@
+import os
 import shutil
 import time
 
 from .core import EXIT_ERR, log
-from .herdr import HerdrError, agent_info, herdr, pane_exists, screen, tab_info
+from .herdr import (HerdrError, agent_info, focus_tab, herdr, notify, pane_exists, pane_tab, screen, tab_focused,
+                    tab_info)
 from .results import (API_ERROR_PREFIX, CONTINUE_PROMPT, STATUS_EXIT, agent_dir, api_error_check,
-                      api_error_hint, cli_ref, emit, read_result, save_meta, transcript_fallback, transcript_last)
+                      api_error_hint, cli_ref, emit, fresh_done, iter_metas, read_result, save_meta,
+                      transcript_fallback, transcript_last)
 from .spawn import launches_call, send_prompt
 
 
@@ -127,6 +130,220 @@ def wait_turn(meta, timeout):
     return "api_error", None, {"api_error": first, "auto_continue": why, "hint": api_error_hint(meta)}
 
 
+WAIT_SETTLE_S = 2.0
+
+
+def is_interactive(meta):
+    return bool(meta.get("interactive"))
+
+
+def waiting_key(state):
+    if state == "blocked":
+        return "blocked"
+    if state in ("idle", "done"):
+        return "idle"
+    return None
+
+
+def notify_waiting(meta, key):
+    if tab_focused(meta.get("tab_id")):
+        return False
+    what = "a dialog needs an answer" if key == "blocked" else "an answer is needed"
+    return notify(f"{meta['id']} is waiting for you", f"{meta.get('kind') or 'agent'}: {what}")
+
+
+def record_plan_approval(meta, doc):
+    if meta.get("kind") != "planner" or doc.get("status") != "approved":
+        return None
+    plan_path = (doc.get("paths") or {}).get("plan") or doc.get("result_file")
+    sid = meta.get("parent_session_id")
+    if not plan_path or not sid:
+        return None
+    try:
+        from .hooks.plan_exit import write_marker
+        return str(write_marker(sid, plan_path))
+    except Exception as e:
+        log(f"{meta['id']}: plan-approval marker not written: {e!r}")
+        return None
+
+
+def interactive_done(meta, doc):
+    meta["status"] = "done"
+    meta["done_status"] = doc.get("status")
+    save_meta(meta)
+    extra = {"done": doc}
+    marker = record_plan_approval(meta, doc)
+    if marker:
+        extra["plan_approval"] = marker
+    return "done", None, extra
+
+
+def turn_api_error(meta):
+    """Text of the API error the last turn ended on, or None."""
+    since = meta.get("last_prompt_at_ns", 0)
+    r = read_result(meta)
+    if r and r.get("written_at_ns", 0) > since:
+        text = r.get("message") or ""
+    else:
+        text, marked = transcript_last(meta, since)
+        return text if text and marked else None
+    return text if text and api_error_check(meta, since, text) else None
+
+
+def wait_interactive(meta, timeout, poll=1.0):
+    """Wait for `herdr-agent done` (done.json). A turn ending, a dialog or an idle agent is not
+    an outcome: it only notifies the user once per episode. Returns (status, None, extra)."""
+    deadline = time.monotonic() + timeout if timeout else None
+    since = meta.get("last_prompt_at_ns", 0)
+    key, key_since, handled = None, None, False
+    continued = False
+    while True:
+        doc = fresh_done(meta, since)
+        if doc:
+            return interactive_done(meta, doc)
+        info = agent_info(meta["id"])
+        if info is None:
+            doc = fresh_done(meta, since)
+            if doc:
+                return interactive_done(meta, doc)
+            meta["status"] = "dead"
+            save_meta(meta)
+            alive = pane_exists(meta.get("pane_id"))
+            closed = close_tree(meta["id"], force=True)
+            return "dead", None, {"screen": screen(meta) if alive else "",
+                                  "hint": "agent exited" if alive else "tab/pane was closed",
+                                  "closed_children": ", ".join(closed) or None}
+        if info.get("pane_id") and info["pane_id"] != meta.get("pane_id"):
+            meta.update(pane_id=info["pane_id"], tab_id=info.get("tab_id"))
+            save_meta(meta)
+
+        now = time.monotonic()
+        new_key = waiting_key(info.get("agent_status"))
+        if new_key != key:
+            key, key_since, handled = new_key, now, False
+        if key and not handled and now - key_since >= WAIT_SETTLE_S:
+            handled = True
+            notify_waiting(meta, key)
+            if key == "idle":
+                text = turn_api_error(meta)
+                if text:
+                    if continued:
+                        meta["status"] = "api_error"
+                        meta["api_error"] = text.strip()[:500]
+                        save_meta(meta)
+                        return "api_error", None, {"api_error": meta["api_error"],
+                                                   "auto_continue": "already sent once in this wait",
+                                                   "hint": api_error_hint(meta)}
+                    continued = True
+                    log(f"{meta['id']}: turn ended on an API error ({text[:120]!r}); sending one automatic continue")
+                    meta["auto_continues"] = meta.get("auto_continues", 0) + 1
+                    meta, sent, sent_extra = send_prompt(meta, CONTINUE_PROMPT)
+                    if sent not in ("working", "blocked"):
+                        meta["status"] = "api_error"
+                        save_meta(meta)
+                        return "api_error", None, {"api_error": text.strip()[:500],
+                                                   "auto_continue": f"continue not delivered ({sent})",
+                                                   "hint": api_error_hint(meta)}
+                    key, key_since, handled = None, None, False
+
+        if deadline and now > deadline:
+            meta["status"] = "timeout"
+            save_meta(meta)
+            return "timeout", None, {"hint": f"still running; resume with `{cli_ref()} wait {meta['id']}`"}
+        time.sleep(poll)
+
+
+def wait_any(meta, timeout):
+    if is_interactive(meta):
+        return wait_interactive(meta, timeout)
+    return wait_turn(meta, timeout)
+
+
+def descendants(agent_id):
+    """Descendant metas of agent_id, deepest first."""
+    children = {}
+    for _name, m in iter_metas():
+        if m and m.get("parent_agent_id"):
+            children.setdefault(m["parent_agent_id"], []).append(m)
+    order, seen = [], {agent_id}
+
+    def walk(aid):
+        for child in children.get(aid, []):
+            if child["id"] in seen:
+                continue
+            seen.add(child["id"])
+            walk(child["id"])
+            order.append(child)
+    walk(agent_id)
+    return order
+
+
+def close_tree(agent_id, force=True):
+    """Close the descendants of agent_id (not the agent itself). Bottom-up, so a closing
+    orchestrator never sees its child die and starts a cascade of its own."""
+    closed = []
+    for m in descendants(agent_id):
+        if m.get("closed"):
+            continue
+        try:
+            if not force and (agent_info(m["id"]) or {}).get("agent_status") == "working":
+                continue
+            m["closed_by"] = f"cascade:{agent_id}"
+            close_agent(m, keep_files=True)
+            closed.append(m["id"])
+        except HerdrError as e:
+            log(f"{m['id']}: cascade close failed: {e}")
+    return closed
+
+
+def parent_gone(meta, metas):
+    parent = metas.get(meta.get("parent_agent_id"))
+    if parent is None or parent.get("closed"):
+        return True
+    try:
+        return agent_info(parent["id"]) is None and not pane_exists(parent.get("pane_id"))
+    except HerdrError:
+        return False
+
+
+def find_orphans():
+    metas = {name: m for name, m in iter_metas() if m}
+    orphans = []
+    for m in metas.values():
+        if not m.get("parent_agent_id") or m.get("closed"):
+            continue
+        try:
+            alive = agent_info(m["id"]) is not None or pane_exists(m.get("pane_id"))
+        except HerdrError:
+            continue
+        if alive and parent_gone(m, metas):
+            orphans.append(m)
+    return orphans
+
+
+def close_orphans(dry_run=False, out=None):
+    closed = []
+    for m in find_orphans():
+        if out:
+            out(f"close {m['id']} (orphan: parent {m['parent_agent_id']} is gone)")
+        if dry_run:
+            closed.append(m["id"])
+            continue
+        try:
+            close_tree(m["id"], force=True)
+            m["closed_by"] = "orphan"
+            close_agent(m, keep_files=True)
+            closed.append(m["id"])
+        except HerdrError as e:
+            log(f"{m['id']}: orphan close failed: {e}")
+    return closed
+
+
+def return_focus(meta):
+    target = pane_tab(meta.get("parent_pane_id")) or meta.get("parent_tab_id")
+    return focus_tab(target) if target else False
+
+
 def close_agent(meta, keep_files=False):
     """Close only what we created. Idempotent."""
     closed = None
@@ -138,6 +355,8 @@ def close_agent(meta, keep_files=False):
         if tab and tab.get("pane_count", 1) <= 1 and pane_exists(pane_id):
             herdr("tab", "close", tab_id, timeout=30)
             closed = f"tab {tab_id}"
+            if is_interactive(meta) and tab.get("focused"):
+                return_focus(meta)
         elif pane_exists(pane_id):
             herdr("pane", "close", pane_id, timeout=30)
             closed = f"pane {pane_id}"
@@ -155,6 +374,10 @@ def close_agent(meta, keep_files=False):
 def finish(meta, status, text, extra, args, close_on_done):
     if status == "done" and close_on_done:
         try:
+            if is_interactive(meta):
+                children = close_tree(meta["id"], force=True)
+                if children:
+                    extra = dict(extra, closed_children=", ".join(children))
             closed = close_agent(meta, keep_files=args.keep_files)
             extra = dict(extra, closed=closed)
         except HerdrError as e:

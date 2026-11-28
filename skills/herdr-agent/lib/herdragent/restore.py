@@ -235,12 +235,17 @@ def _update_meta(rec, create=False, **fields):
     except (CliError, OSError, ValueError):
         if not create:
             return
+        env = rec.get("env") or {}
         meta = {
             "id": name, "role": name.rsplit("-", 1)[0], "cwd": rec.get("cwd"),
             "workspace_id": rec.get("workspace_id"), "session_id": rec["session_id"],
             "created_at": rec.get("created_at") or time.time(), "created_tab": True,
             "last_prompt_at_ns": 0, "claude_config_dir": rec.get("claude_config_dir") or "",
-            "depth": core.env_int("HERDR_AGENT_DEPTH", 1, rec.get("env") or {}),
+            "depth": core.env_int("HERDR_AGENT_DEPTH", 1, env),
+            "kind": env.get("HERDR_AGENT_KIND") or None,
+            "interactive": env.get("HERDR_AGENT_INTERACTIVE") == "1",
+            "artifacts_dir": env.get("HERDR_ARTIFACTS_DIR") or None,
+            "parent_agent_id": env.get("HERDR_AGENT_PARENT_ID") or None,
             "restored": True,
         }
     meta.update(fields)

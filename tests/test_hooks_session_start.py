@@ -1,9 +1,12 @@
 import itertools
 import json
 import os
+import sys
 import unittest
 
-from _base import CLI, IsolatedTestCase
+from _base import CLI, LIB, IsolatedTestCase
+
+sys.path.insert(0, str(LIB))
 
 
 class SessionStartInjectTest(IsolatedTestCase):
@@ -250,6 +253,111 @@ class SessionStartUnitTest(unittest.TestCase):
         self.assertIsNone(session_start.claude_args(["zsh"]))
         self.assertIsNone(session_start.claude_args([]))
         self.assertEqual(session_start.export_line("/a b/herdr-agent"), "export HERDR_AGENT='/a b/herdr-agent'\n")
+
+
+class SessionStartKindTest(IsolatedTestCase):
+    ADIR = "/r/.agent-session/s1/task"
+
+    def kind_env(self, kind, **extra):
+        env = self.herdr_env(HERDR_AGENTS_RECORD="off", HERDR_AGENT_DEPTH="1", HERDR_AGENT_KIND=kind,
+                             HERDR_AGENT_ID=f"{kind}-abc123", HERDR_ARTIFACTS_DIR=self.ADIR)
+        env.update(extra)
+        return env
+
+    def start(self, env, source="startup", **payload):
+        r = self.run_hook("session-start", dict({"session_id": "s2", "source": source, "cwd": str(self.root)},
+                                                **payload), env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.json()["hookSpecificOutput"]["additionalContext"] if r.stdout else None
+
+    def test_orchestrators_get_kind_context(self):
+        from herdragent import policy
+        for kind in policy.ORCHESTRATOR_KINDS:
+            with self.subTest(kind):
+                text = self.start(self.kind_env(kind), agent_type=f"herdr-agents:{kind}-orchestrator")
+                self.assertIn(f"# herdr-agents: {kind} orchestrator", text)
+                self.assertIn(self.ADIR, text)
+                self.assertIn(str(CLI), text)
+                self.assertIn(" done --status <" + "|".join(policy.done_statuses(kind)) + ">", text)
+                self.assertIn(", ".join(policy.allowed_children(kind)), text)
+                self.assertNotIn("# Herdr sub-agents", text)
+                self.assertNotIn("{{HERDR_AGENT}}", text)
+
+    def test_format_named_only_for_checked_statuses(self):
+        self.assertIn("TASKS-FORMAT.md", self.start(self.kind_env("planner")))
+        self.assertIn("TASKS-FORMAT.md", self.start(self.kind_env("verify")))
+        self.assertNotIn("TASKS-FORMAT.md", self.start(self.kind_env("design")))
+        self.assertNotIn("TASKS-FORMAT.md", self.start(self.kind_env("implementer")))
+
+    def test_orchestrator_off_still_injects_kind_context(self):
+        self.assertIsNotNone(self.start(self.kind_env("planner", CLAUDE_ORCHESTRATOR="off")))
+
+    def test_sources(self):
+        for source in ("clear", "compact"):
+            self.assertIsNotNone(self.start(self.kind_env("planner"), source=source))
+        self.assertIsNone(self.start(self.kind_env("planner"), source="resume"))
+
+    def test_not_injected(self):
+        cases = {
+            "leaf kinds": [self.kind_env(k) for k in ("readonly", "writer", "worker", "vault", "verifier", "legacy")],
+            "unknown kind": [self.kind_env("bogus")],
+            "outside herdr": [dict(self.kind_env("planner"), HERDR_ENV="")],
+            "no agent id": [dict(self.kind_env("planner"), HERDR_AGENT_ID="")],
+            "sdk": [self.kind_env("planner", CLAUDE_CODE_ENTRYPOINT="sdk-py")],
+            "master off": [self.kind_env("planner", HERDR_AGENTS="off")],
+        }
+        for name, envs in cases.items():
+            for env in envs:
+                with self.subTest(name, kind=env["HERDR_AGENT_KIND"]):
+                    self.assertIsNone(self.start(env))
+        self.assertIsNone(self.start(self.kind_env("planner"), agent_id="a1"))
+
+    def test_missing_artifacts_dir_is_explained(self):
+        env = self.kind_env("planner")
+        del env["HERDR_ARTIFACTS_DIR"]
+        self.assertIn("HERDR_ARTIFACTS_DIR is missing", self.start(env))
+
+
+class SessionEndCascadeTest(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        from herdragent import waiting
+        from herdragent.hooks import session_end
+        self.session_end = session_end
+        self.close_tree = mock.Mock()
+        patcher = mock.patch.object(waiting, "close_tree", self.close_tree, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_agent_exit_closes_tree(self):
+        for reason in ("prompt_input_exit", "logout"):
+            with self.subTest(reason):
+                self.close_tree.reset_mock()
+                self.assertTrue(self.session_end.cascade({"reason": reason}, {"HERDR_AGENT_ID": "planner-abc123"}))
+                self.close_tree.assert_called_once_with("planner-abc123", force=True)
+
+    def test_no_cascade(self):
+        cases = [
+            ({"reason": "other"}, {"HERDR_AGENT_ID": "planner-abc123"}),
+            ({"reason": "clear"}, {"HERDR_AGENT_ID": "planner-abc123"}),
+            ({"reason": "prompt_input_exit"}, {}),
+            ({"reason": "prompt_input_exit"}, {"HERDR_AGENT_ID": "../x"}),
+            ({"reason": "prompt_input_exit"}, {"HERDR_AGENT_ID": "a", "CLAUDE_CODE_ENTRYPOINT": "sdk-ts"}),
+        ]
+        for payload, env in cases:
+            with self.subTest(payload=payload, env=env):
+                self.assertFalse(self.session_end.cascade(payload, env))
+        self.close_tree.assert_not_called()
+
+    def test_failure_is_swallowed(self):
+        import io
+        from unittest import mock
+        self.close_tree.side_effect = RuntimeError("boom")
+        stdin = io.StringIO(json.dumps({"session_id": "s1", "reason": "prompt_input_exit"}))
+        with mock.patch.dict(os.environ, {"HERDR_AGENT_ID": "planner-abc123"}), \
+                mock.patch("sys.stdin", stdin), mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(self.session_end.main([]), 0)
+        self.close_tree.assert_called_once()
 
 
 if __name__ == "__main__":

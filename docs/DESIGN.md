@@ -275,7 +275,7 @@ Per-agent `settings.json` (written by spawn, unchanged shape):
 {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "'<python>' '<CLI_PATH>' hook stop", "timeout": 30}]}]}}
 ```
 
-### Integration contract (`version --json` → `integration: 2`)
+### Integration contract (`version --json` → `integration: 3`)
 
 - Env: `HERDR_AGENT`, `HERDR_AGENT_DEPTH` (0/empty = main session, ≥1 = sub-agent), `HERDR_PARENT_SESSION_ID`,
   `HERDR_ROOT_SESSION_ID` (new in integration 2), `AGENT_VAULT_DIR`/`CLAUDE_VAULT_DIR` forwarding (new in 2).
@@ -292,6 +292,9 @@ Per-agent `settings.json` (written by spawn, unchanged shape):
   and agent-vault dispatches it with `--read-only`), so plan mode auto-allows it.
 - `setup` prints and `doctor` reports a warning when another SessionStart hook in settings.json has a command mentioning
   `orchestrator` (the rules would be injected twice); foreign hooks are never removed.
+- New in 3: env `HERDR_AGENT_KIND`, `HERDR_AGENT_PARENT_ID`, `HERDR_ARTIFACTS_DIR`, `HERDR_AGENT_INTERACTIVE`; CLI `--kind`, `--interactive`,
+  `--focus`, `--task`, `--artifacts-dir`, `done`, `artifacts`, `gc --orphans|--artifacts`. Compat: agent-verify-loop >= 0.5.0 and
+  agent-vault >= 0.3.1 pass `--kind`.
 - Consumers warn and fall back when `integration` is lower than what they need.
 
 ---
@@ -302,6 +305,11 @@ Per-agent `settings.json` (written by spawn, unchanged shape):
 |---|---|---|
 | `HERDR_ENV`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, `HERDR_PANE_ID`, `HERDR_BIN_PATH`, `HERDR_SOCKET_PATH` | Herdr | detection / API |
 | `HERDR_AGENT_DEPTH`, `HERDR_AGENT_ID`, `HERDR_AGENT_DIR`, `HERDR_PARENT_SESSION_ID`, `HERDR_AGENT_MAY_DELEGATE` | set in agent tabs | unchanged semantics |
+| `HERDR_AGENT_KIND` | set in agent tabs | the agent's kind (see section 13); absent in main sessions |
+| `HERDR_AGENT_PARENT_ID` | set in agent tabs | agent id of the launching agent, when it is an agent; drives cascading close |
+| `HERDR_ARTIFACTS_DIR` | set for orchestrators and interactive agents | `.agent-session/<root_sid>/<slug>/`; the only place the R8 write guard lets orchestrator kinds write |
+| `HERDR_AGENT_INTERACTIVE` | set for `--interactive` agents | `1` when the parent waits for `done` |
+| `HERDR_AGENTS_POLICY` | (kinds enforced) | `legacy` restores the old worker tools (no `--disallowedTools` on `worker`) |
 | `HERDR_ROOT_SESSION_ID` | set in agent tabs | Claude session id of the depth-0 root: the inherited value, else the spawner's `CLAUDE_CODE_SESSION_ID`. Consumers attribute child edits to it, falling back to `HERDR_PARENT_SESSION_ID` |
 | `AGENT_VAULT_DIR`, `CLAUDE_VAULT_DIR` | unset | forwarded into agent tabs when set in the spawner's environment |
 | `HERDR_AGENT_MAX_DEPTH` | 2 | depth limit |
@@ -498,3 +506,42 @@ Then the orchestrator runs `/verify-loop` on the repo.
     `claude --agent <plugin:agent>` for namespaced plugin agents is unverified.
 12. **Herdr plugin link is global** to the OS user, so E2E on this machine touches the user's real Herdr registration — requires
     explicit consent and unlink afterwards (decision 5: no migration).
+
+---
+
+## 13. T1 orchestrators (0.2.0, integration 3)
+
+**Kinds** (`policy.py`). Orchestrator kinds: `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify`. Leaf
+kinds: `readonly`, `writer`, `worker`, `vault`, `verifier`. The keeper kind is named `vault` (vault-keeper/vault-reviewer and
+`agent-vault:*` infer to it). `legacy` covers the pre-0.2.0 behaviour; `main` is only a parent value. `ALLOWED` maps a parent kind
+to the kinds it may launch; leaf kinds launch nobody; `planner` may launch `research`, `design`, `critic`, `vault`, `readonly`;
+`verify` launches `verifier` and `vault`. `check_spawn` refuses a forbidden launch with exit 2. Depth limits and `--delegate` still
+govern `main`, `legacy` and `worker` parents.
+
+**Interactive agents and `done`.** `--interactive` agents run as real sessions; the parent's `run`/`wait` returns only on a fresh
+`done.json` (`{status, result_file, paths, at_ns, session_id}`) written by `herdr-agent done`. Statuses per kind come from
+`policy.DONE_STATUSES`. Paths must be absolute and exist; a planner `approved` result and a verify `fixes_needed` result are
+checked against `docs/TASKS-FORMAT.md`. Stdout is one JSON line `{status, result_file, paths}`, exit 0.
+
+**Artifacts.** `.agent-session/<root_sid>/<slug>/` under the git toplevel (or cwd), excluded via `.git/info/exclude`. Priority:
+`--artifacts-dir`, `--task SLUG`, inherited `HERDR_ARTIFACTS_DIR`, then the agent id for orchestrators/interactive agents.
+
+**Focus and notifications.** `--focus auto` (default for interactive agents) focuses the agent's tab; focus returns to the parent
+tab on close. A blocked or idle unfocused agent triggers one `herdr notification show` per episode.
+
+**Write guard R8** (`pre-write`, matcher `Edit|Write|MultiEdit|NotebookEdit`). For orchestrator kinds only: allow when the realpath
+is inside `HERDR_ARTIFACTS_DIR`, deny otherwise; fail closed on a missing or relative path, a bad payload, an exception, or an
+artifacts dir without a `.agent-session` part. R8 does not cover writes through Bash (`echo > file`, `tee`, `sed -i`, ...): the
+orchestrator agent definitions disallow `Edit`, `NotebookEdit` and `MultiEdit` and prompt the model not to write elsewhere, but a
+Bash redirect is not intercepted.
+
+**Plan approval.** When a parent receives `planner` + `approved`, it writes a marker (`plan-approvals/<sid>.json`, TTL 30 min).
+`pre-exit-plan` consumes it once and answers `allow` with `updatedInput`, so ExitPlanMode skips the dialog.
+
+**Cascade and orphans.** `close_tree(agent_id)` closes descendants (not the agent) deepest first via `parent_agent_id`; it runs when
+an interactive agent dies, on `close`, and at session end. Every orchestrator spawn first closes orphans; `gc --orphans` and
+`gc --artifacts` do it on demand.
+
+**Agent definitions** live in `agents/*.md`, one per orchestrator kind, launched with `--agent herdr-agents:<name> --kind <kind>`.
+
+**Compat.** agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind` (`verifier`, `vault`); older versions run as `legacy`.

@@ -21,6 +21,8 @@ STATUS_EXIT = {
     "busy": EXIT_ERR,
 }
 
+DONE_FILE = "done.json"
+
 API_ERROR_PREFIX = "API Error:"
 CONTINUE_PROMPT = ("continue (your previous turn was cut off by an API error: pick up where you "
                    "stopped and finish with your final report)")
@@ -68,6 +70,26 @@ def read_result(meta):
             return json.load(f)
     except (FileNotFoundError, ValueError):
         return None
+
+
+def read_done(meta):
+    try:
+        with open(os.path.join(agent_dir(meta["id"]), DONE_FILE), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (FileNotFoundError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def fresh_done(meta, since_ns):
+    doc = read_done(meta)
+    if doc and isinstance(doc.get("at_ns"), int) and doc["at_ns"] > since_ns:
+        return doc
+    return None
+
+
+def done_summary(doc):
+    return {"status": doc.get("status"), "result_file": doc.get("result_file"), "paths": doc.get("paths") or {}}
 
 
 def is_api_error_entry(e):
@@ -167,6 +189,21 @@ def api_error_hint(meta):
 def emit(meta, status, result_text=None, as_json=False, extra=None):
     """Report an outcome: result text on stdout, status on stderr (or one JSON doc)."""
     d = agent_dir(meta["id"])
+    done = (extra or {}).get("done") if status == "done" else None
+    if done is not None and as_json:
+        doc = {"id": meta["id"], "tab_id": meta.get("tab_id"), "pane_id": meta.get("pane_id"), "dir": d,
+               "session_id": meta.get("session_id"), **done_summary(done)}
+        doc.update({k: v for k, v in (extra or {}).items() if k != "done"})
+        print(json.dumps(doc, ensure_ascii=False, indent=2))
+        return
+    if done is not None:
+        print(json.dumps(done_summary(done), ensure_ascii=False), flush=True)
+        for k, v in (extra or {}).items():
+            if k != "done" and v not in (None, ""):
+                log(f"{k}: {v}")
+        log(f"id={meta['id']} status=done done_status={done.get('status')} tab={meta.get('tab_id')} "
+            f"session={meta.get('session_id')}")
+        return
     if as_json:
         doc = {
             "id": meta["id"], "status": status, "tab_id": meta.get("tab_id"),

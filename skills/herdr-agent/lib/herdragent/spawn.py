@@ -4,14 +4,16 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import sys
 import threading
 import time
 import uuid
 
-from . import core, roles
+from . import artifacts, core, policy, roles
 from .core import EXIT_BLOCKED, EXIT_USAGE, die, log
-from .herdr import HerdrError, agent_info, herdr, screen, start_watchdog, wait_shell_ready
+from .herdr import (HerdrError, agent_info, herdr, pane_tab, screen, start_watchdog, tab_focused,
+                    wait_shell_ready)
 from .results import agent_dir, cli_ref, read_result, save_meta, transcript_path_for
 from .roles import sanitize_role
 from .trust import claude_invocation, ensure_trusted
@@ -97,17 +99,84 @@ def resolve_role(args):
     return role
 
 
+def spawn_kinds(args, role, env=None):
+    """(parent kind, child kind, explicit) after the allow-list and, for agents without an
+    orchestrator kind, the legacy depth checks."""
+    env = os.environ if env is None else env
+    depth, max_depth = core.agent_depth(env), core.max_depth(env)
+    explicit = getattr(args, "kind", None)
+    child = policy.infer_kind(role, args.agent, args.read_only, explicit, args.delegate)
+    parent = policy.parent_kind(env)
+    if parent in (policy.MAIN, policy.LEGACY, policy.WORKER):
+        if depth >= max_depth:
+            die(f"spawn depth limit reached (depth {depth} >= HERDR_AGENT_MAX_DEPTH {max_depth})")
+        if depth >= 1 and env.get("HERDR_AGENT_MAY_DELEGATE") != "1":
+            die("this agent may not spawn sub-agents: its parent did not start it with --delegate")
+        if args.delegate and depth + 1 >= max_depth:
+            die(f"--delegate: the new agent would sit at the depth limit (HERDR_AGENT_MAX_DEPTH {max_depth})",
+                EXIT_USAGE)
+        if parent == policy.LEGACY and child == policy.WORKER and not explicit:
+            child = policy.READONLY
+    policy.check_spawn(parent, child)
+    return parent, child, explicit
+
+
+def parent_tab(env=None):
+    env = os.environ if env is None else env
+    return pane_tab(env.get("HERDR_PANE_ID")) or env.get("HERDR_TAB_ID") or None
+
+
+def focus_mode(args, interactive):
+    mode = getattr(args, "focus", None)
+    if mode in (True, "always"):
+        return "always"
+    if mode in ("auto", "never"):
+        return mode
+    return "auto" if interactive else "never"
+
+
+def resolve_artifacts(args, cwd, child, interactive, fallback_sid, env=None):
+    env = os.environ if env is None else env
+    explicit = getattr(args, "artifacts_dir", None)
+    if explicit:
+        path = os.path.realpath(os.path.join(cwd, os.path.expanduser(explicit)))
+        if artifacts.DIRNAME not in path.split(os.sep):
+            die(f"--artifacts-dir must be inside a {artifacts.DIRNAME}/ directory: {path}", EXIT_USAGE)
+        if artifacts.is_inside(path, core.agent_root()):
+            die(f"--artifacts-dir must not be inside the herdr-agents state directory: {path}", EXIT_USAGE)
+        os.makedirs(path, exist_ok=True)
+        artifacts.ensure_excluded(path)
+        return path
+    task = getattr(args, "task", None)
+    inherited = env.get(artifacts.ENV_DIR)
+    if inherited and not task:
+        return inherited
+    if task or interactive or policy.is_orchestrator(child):
+        sid = artifacts.root_sid(env) or fallback_sid
+        return str(artifacts.task_dir(task or fallback_sid, cwd=cwd, root_session_id=sid))
+    return None
+
+
+def sweep_orphans():
+    try:
+        from .waiting import close_orphans
+        close_orphans()
+    except Exception as e:
+        log(f"orphan sweep failed: {e!r}")
+
+
+def want_focus(mode, ptab):
+    if mode == "auto":
+        return tab_focused(ptab)
+    return mode == "always"
+
+
 def do_spawn(args, prompt):
     require_herdr()
-    depth, max_depth = core.agent_depth(), core.max_depth()
-    if depth >= max_depth:
-        die(f"spawn depth limit reached (depth {depth} >= HERDR_AGENT_MAX_DEPTH {max_depth})")
-    if depth >= 1 and os.environ.get("HERDR_AGENT_MAY_DELEGATE") != "1":
-        die("this agent may not spawn sub-agents: its parent did not start it with --delegate")
-    if args.delegate and depth + 1 >= max_depth:
-        die(f"--delegate: the new agent would sit at the depth limit (HERDR_AGENT_MAX_DEPTH {max_depth})",
-            EXIT_USAGE)
+    depth = core.agent_depth()
     role = resolve_role(args)
+    _parent, kind, _explicit = spawn_kinds(args, role)
+    interactive = bool(getattr(args, "interactive", False)) or policy.default_interactive(kind)
     cwd = os.path.realpath(os.path.expanduser(args.cwd or os.getcwd()))
     if not os.path.isdir(cwd):
         die(f"cwd does not exist: {cwd}", EXIT_USAGE)
@@ -120,11 +189,20 @@ def do_spawn(args, prompt):
     if not workspace:
         die("no workspace (HERDR_WORKSPACE_ID unset; pass --workspace)", EXIT_USAGE)
     validate_env(args.env)
+    if policy.is_orchestrator(kind):
+        sweep_orphans()
 
-    read_only = roles.is_read_only(role, args.read_only)
+    read_only = roles.is_read_only(role, args.read_only, kind)
     aid = claim_id(sanitize_role(role))
     d = agent_dir(aid)
     session_id = str(uuid.uuid4())
+    try:
+        artifacts_dir = resolve_artifacts(args, cwd, kind, interactive, aid)
+    except BaseException:
+        shutil.rmtree(d, ignore_errors=True)
+        raise
+    focus = focus_mode(args, interactive)
+    ptab = parent_tab() if interactive or focus == "auto" else os.environ.get("HERDR_TAB_ID") or None
     meta = {
         "id": aid, "role": role, "cwd": cwd, "workspace_id": workspace,
         "session_id": session_id, "created_at": time.time(), "status": "starting",
@@ -134,6 +212,9 @@ def do_spawn(args, prompt):
         "created_tab": False, "last_prompt_at_ns": 0,
         "parent_session_id": os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
         "claude_config_dir": os.environ.get("CLAUDE_CONFIG_DIR", ""),
+        "kind": kind, "interactive": interactive, "focus": focus,
+        "parent_agent_id": os.environ.get("HERDR_AGENT_ID") or None, "parent_tab_id": ptab,
+        "artifacts_dir": artifacts_dir,
     }
     save_meta(meta)
     core.atomic_write(os.path.join(d, "prompt.md"), prompt)
@@ -158,6 +239,13 @@ def do_spawn(args, prompt):
         tab_env["HERDR_AGENT_MAY_DELEGATE"] = "1"
     if read_only:
         tab_env["HERDR_AGENT_READ_ONLY"] = "1"
+    tab_env["HERDR_AGENT_KIND"] = kind
+    if meta["parent_agent_id"]:
+        tab_env["HERDR_AGENT_PARENT_ID"] = meta["parent_agent_id"]
+    if artifacts_dir:
+        tab_env[artifacts.ENV_DIR] = artifacts_dir
+    if interactive:
+        tab_env["HERDR_AGENT_INTERACTIVE"] = "1"
     for kv in args.env or []:
         k, v = kv.split("=", 1)
         tab_env[k] = v
@@ -165,7 +253,7 @@ def do_spawn(args, prompt):
     try:
         res = herdr("tab", "create", "--workspace", workspace, "--cwd", cwd, "--label", aid,
                     *[a for k, v in tab_env.items() for a in ("--env", f"{k}={v}")],
-                    "--focus" if args.focus else "--no-focus", timeout=30)
+                    "--focus" if want_focus(focus, ptab) else "--no-focus", timeout=30)
     except HerdrError as e:
         meta.update(status="error", error=str(e))
         save_meta(meta)
@@ -178,6 +266,7 @@ def do_spawn(args, prompt):
         model=args.model, effort=args.effort, permission_mode=args.permission_mode,
         read_only=args.read_only, agent=args.agent, delegate=args.delegate,
         no_system_prompt=args.no_system_prompt, user_args=args.claude_args,
+        kind=kind, interactive=interactive, env=os.environ,
     )
     meta["claude_args"] = claude_args
     if not wait_shell_ready(meta["pane_id"]):

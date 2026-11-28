@@ -36,11 +36,28 @@ def write_env_export(env, cli):
         f.write(line)
 
 
+def orchestrator_kind(payload, env):
+    from .. import policy
+    kind = env.get("HERDR_AGENT_KIND")
+    if not policy.is_orchestrator(kind) or not core.in_herdr(env) or not env.get("HERDR_AGENT_ID"):
+        return None
+    if common.is_sdk(env) or payload.get("agent_id"):
+        return None
+    return kind
+
+
 def inject(payload, env, cli):
-    if payload.get("source", "startup") not in INJECT_SOURCES or not is_main_session(payload, env):
+    if payload.get("source", "startup") not in INJECT_SOURCES:
         return
-    from ..context import build_context
-    text = build_context(env=env, cli_path=cli)
+    kind = orchestrator_kind(payload, env)
+    if kind:
+        from ..context import kind_context
+        text = kind_context(kind, env=env, cli=cli)
+    elif is_main_session(payload, env):
+        from ..context import build_context
+        text = build_context(env=env, cli_path=cli)
+    else:
+        return
     if text:
         common.emit({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}})
 

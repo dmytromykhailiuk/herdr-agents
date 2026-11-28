@@ -194,6 +194,83 @@ class GateTest(CliTestCase):
         self.assertEqual(r.returncode, 2)
 
 
+class KindGateTest(CliTestCase):
+    def agent_env(self, kind, depth="1", **extra):
+        return self.herdr_env(HERDR_AGENT_DEPTH=depth, HERDR_AGENT_KIND=kind, HERDR_AGENT_ID=f"{kind}-aaaaaa",
+                              **extra)
+
+    def test_allow_list_rejections(self):
+        for parent, args, needle in (
+                ("planner", ("planner", "--kind", "planner"),
+                 "planner may not launch planner (allowed: research, design, critic, vault, readonly)"),
+                ("implementer", ("explore",), "implementer may not launch readonly"),
+                ("writer", ("explore",), "writer may not launch readonly (allowed: none)"),
+                ("verify", ("w", "--kind", "writer"), "verify may not launch writer")):
+            with self.subTest(parent=parent, args=args):
+                r = self.run_cli("spawn", *args, "--prompt", "x", env=self.agent_env(parent))
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(needle, r.stderr)
+        self.assertFalse([c for c in self.fake_calls() if c[:2] == ["tab", "create"]])
+        r = self.run_cli("spawn", "w", "--kind", "writer", "--prompt", "x", env=self.henv)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("main may not launch writer", r.stderr)
+
+    def test_kind_graph_ignores_numeric_depth(self):
+        r = self.run_cli("spawn", "explore", "--kind", "readonly", "--prompt", "x",
+                         env=self.agent_env("research", depth="2"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        meta = self.meta(r.stdout.strip())
+        self.assertEqual((meta["kind"], meta["depth"]), ("readonly", 3))
+        aid = self.spawn("--kind", "writer", env=self.agent_env("implementer"))
+        start = [c for c in self.fake_calls() if c[:2] == ["agent", "start"]][-1]
+        self.assertNotIn("--disallowedTools", start)
+        self.assertEqual(self.meta(aid)["parent_agent_id"], "implementer-aaaaaa")
+
+    def test_worker_cannot_edit_unless_legacy_policy(self):
+        self.spawn()
+        start = [c for c in self.fake_calls() if c[:2] == ["agent", "start"]][-1]
+        self.assertEqual(start[start.index("--disallowedTools") + 1], "Edit,Write,NotebookEdit,MultiEdit")
+        self.spawn(env=self.herdr_env(HERDR_AGENTS_POLICY="legacy"))
+        start = [c for c in self.fake_calls() if c[:2] == ["agent", "start"]][-1]
+        self.assertNotIn("--disallowedTools", start)
+
+    def test_legacy_parent_children_are_read_only(self):
+        env = self.herdr_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_MAY_DELEGATE="1", HERDR_AGENT_KIND="legacy")
+        aid = self.spawn(env=env)
+        self.assertEqual(self.meta(aid)["kind"], "readonly")
+        self.assertTrue(self.meta(aid)["read_only"])
+        r = self.run_cli("spawn", "w", "--kind", "worker", "--prompt", "x", env=env)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("legacy may not launch worker", r.stderr)
+
+    def test_kind_env_reserved(self):
+        r = self.run_cli("spawn", "w", "--prompt", "x", "--env", "HERDR_AGENT_KIND=planner", env=self.henv)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("reserved", r.stderr)
+
+    def test_kind_env_set_for_every_agent(self):
+        aid = self.spawn()
+        create = [c for c in self.fake_calls() if c[:2] == ["tab", "create"]][-1]
+        self.assertIn("HERDR_AGENT_KIND=worker", create)
+        self.assertFalse(any(a.startswith(("HERDR_AGENT_INTERACTIVE=", "HERDR_ARTIFACTS_DIR=",
+                                           "HERDR_AGENT_PARENT_ID=")) for a in create))
+        self.assertFalse(self.meta(aid)["interactive"])
+
+    def test_unknown_kind_and_abbreviations_rejected(self):
+        for args in (("--kind", "boss"), ("--kin", "planner"), ("--interact",), ("--artifacts", "x")):
+            with self.subTest(args=args):
+                r = self.run_cli("spawn", "w", "--prompt", "x", *args, env=self.henv)
+                self.assertEqual(r.returncode, 2, r.stderr)
+        r = self.run_cli("done", "--stat", "done", "--result-file", "/x", env=self.henv)
+        self.assertEqual(r.returncode, 2)
+
+    def test_max_depth_default_still_applies_to_legacy(self):
+        env = self.herdr_env(HERDR_AGENT_DEPTH="2", HERDR_AGENT_MAY_DELEGATE="1", HERDR_AGENT_KIND="legacy")
+        r = self.run_cli("spawn", "explore", "--prompt", "x", env=env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("HERDR_AGENT_MAX_DEPTH 2", r.stderr)
+
+
 class LifecycleTest(CliTestCase):
     def test_spawn_wait_send_close(self):
         aid = self.spawn(prompt="first")
@@ -367,6 +444,7 @@ class MiscTest(CliTestCase):
         self.assertEqual(r.stdout.strip(), "/x/bin/herdr-agent")
         doc = self.run_cli("version", "--json").json()
         self.assertEqual(set(doc), {"version", "integration"})
+        self.assertEqual(doc["integration"], 3)
         self.assertIn("herdr-agents", self.run_cli("version").stdout)
 
     def test_unknown_hook_never_blocks(self):

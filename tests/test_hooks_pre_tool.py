@@ -7,10 +7,10 @@ import time
 import unittest
 from pathlib import Path
 
-from _base import CLI, IsolatedTestCase
+from _base import CLI, LIB, IsolatedTestCase, Result
 
 
-class PreAgentTest(IsolatedTestCase):
+class PreAgentCase(IsolatedTestCase):
     def agent(self, subagent_type="Explore", env=None, mode=None, **tool_input):
         payload = {"session_id": "s1", "tool_name": "Agent", "tool_use_id": "toolu_01ABC",
                    "tool_input": dict({"prompt": "find the parser", "description": "d"}, **tool_input)}
@@ -33,6 +33,8 @@ class PreAgentTest(IsolatedTestCase):
         end = reason.index(". The explore/plan roles")
         return shlex.split(reason[start:end])
 
+
+class PreAgentTest(PreAgentCase):
     def test_explore_denied_in_herdr(self):
         reason = self.denied(self.agent("Explore"))
         argv = self.command_of(reason)
@@ -157,7 +159,7 @@ class PreAgentTest(IsolatedTestCase):
             self.assertEqual((r.returncode, r.stdout), (0, ""))
 
 
-class PreBashTest(IsolatedTestCase):
+class PreBashCase(IsolatedTestCase):
     def setUp(self):
         super().setUp()
         self.bindir = self.home / ".local" / "bin"
@@ -186,6 +188,8 @@ class PreBashTest(IsolatedTestCase):
     def assert_silent(self, command, **kw):
         self.assertEqual(self.bash(command, **kw).stdout, "", f"allowed: {command!r}")
 
+
+class PreBashTest(PreBashCase):
     def test_allowed_forms(self):
         cli = shlex.quote(str(CLI))
         for command in (
@@ -201,6 +205,16 @@ class PreBashTest(IsolatedTestCase):
         ):
             with self.subTest(command):
                 self.assert_allowed(command)
+
+    def test_gc_artifacts_needs_a_prompt(self):
+        cli = shlex.quote(str(CLI))
+        self.assert_allowed(f"{cli} gc")
+        self.assert_allowed(f"{cli} gc --orphans --close-idle --older-than 2")
+        self.assert_allowed(f"{cli} gc --artifacts --dry-run")
+        for command in (f"{cli} gc --artifacts", f"{cli} gc --older-than 1 --artifacts --cwd /tmp/r",
+                        f"{cli} gc --artifacts -- --dry-run", f"{cli} gc --bogus"):
+            with self.subTest(command):
+                self.assert_silent(command)
 
     def test_bare_name_via_path(self):
         env = self.herdr_env()
@@ -454,6 +468,191 @@ class PreBashTest(IsolatedTestCase):
                 self.assertEqual(bool(p.stdout), expect_out)
                 best = elapsed if best is None else min(best, elapsed)
             self.assertLess(best, 0.1, f"pre-bash took {best * 1000:.0f} ms")
+
+
+class KindRedirectTest(PreAgentCase):
+    def kind_env(self, kind, **extra):
+        return self.herdr_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_KIND=kind, HERDR_AGENT_ID=f"{kind}-abc123", **extra)
+
+    def test_orchestrators_redirect_agent_tool(self):
+        for kind in ("triage", "research", "planner", "design", "critic", "implementer", "verify"):
+            with self.subTest(kind):
+                argv = self.command_of(self.denied(self.agent("agent-vault:vault-keeper", env=self.kind_env(kind))))
+                self.assertEqual(argv[1:5], ["run", "vault-keeper", "--agent", "agent-vault:vault-keeper"])
+
+    def test_leaf_kinds_not_redirected(self):
+        for kind in ("readonly", "writer", "worker", "vault", "verifier", "bogus"):
+            with self.subTest(kind):
+                self.assertEqual(self.agent("Explore", env=self.kind_env(kind)).stdout, "")
+
+    def test_delegate_leaf_kinds_redirected_like_legacy(self):
+        for kind in ("readonly", "worker"):
+            with self.subTest(kind):
+                self.denied(self.agent("Explore", env=self.kind_env(kind, HERDR_AGENT_MAY_DELEGATE="1")))
+
+    def test_redirect_agrees_with_spawn(self):
+        from types import SimpleNamespace
+        sys.path.insert(0, str(LIB))
+        from herdragent import policy, spawn
+        from herdragent.core import CliError
+        from herdragent.hooks import pre_tool
+
+        def spawns_any(env):
+            for child in policy.ALL_KINDS:
+                try:
+                    spawn.spawn_kinds(SimpleNamespace(agent=None, read_only=False, kind=child, delegate=False),
+                                      "explore", env)
+                    return True
+                except CliError:
+                    pass
+            return False
+        for kind in (None, "readonly", "worker", "writer", "planner", "implementer"):
+            for delegate in (False, True):
+                env = {"HERDR_AGENT_DEPTH": "1", "HERDR_AGENT_MAX_DEPTH": "2"}
+                if kind:
+                    env["HERDR_AGENT_KIND"] = kind
+                if delegate:
+                    env["HERDR_AGENT_MAY_DELEGATE"] = "1"
+                with self.subTest(kind=kind, delegate=delegate):
+                    self.assertEqual(pre_tool.may_delegate(env), spawns_any(env))
+
+    def test_legacy_and_main_unchanged(self):
+        self.denied(self.agent("Explore", env=self.herdr_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_MAY_DELEGATE="1")))
+        self.denied(self.agent("Explore"))
+
+    def test_plan_without_delegate_for_kinds(self):
+        argv = self.command_of(self.denied(self.agent("Plan", env=self.kind_env("planner"))))
+        self.assertEqual(argv[1:3], ["run", "plan"])
+        self.assertNotIn("--delegate", argv)
+
+
+class PreBashKindTest(PreBashCase):
+    def test_done_and_artifacts_allowed(self):
+        cli = shlex.quote(str(CLI))
+        for command in (
+            f"{cli} done --status approved --result-file /r/.agent-session/s/t/plan.md --path plan=/r/p.md",
+            "\"$HERDR_AGENT\" artifacts --task my-task",
+            f"{self.link} artifacts",
+        ):
+            with self.subTest(command):
+                self.assert_allowed(command)
+        self.assert_silent(f"{self.foreign} done --status approved --result-file /x")
+
+    def test_plan_mode_planner_and_research_by_agent(self):
+        cli = shlex.quote(str(CLI))
+        for agent in ("herdr-agents:planner-orchestrator", "planner-orchestrator",
+                      "herdr-agents:research-orchestrator"):
+            with self.subTest(agent):
+                self.assert_allowed(f"{cli} run planner --agent {agent} -f /tmp/p.md", mode="plan")
+        for agent in ("herdr-agents:implementer-orchestrator", "herdr-agents:design-orchestrator",
+                      "herdr-agents:verify-orchestrator", "herdr-agents:triage-researcher"):
+            with self.subTest(agent):
+                self.assert_silent(f"{cli} run x --agent {agent} -f /tmp/p.md", mode="plan")
+        self.assert_silent(f"{cli} run planner --agent herdr-agents:planner-orchestrator -f /tmp/p.md "
+                           "--permission-mode bypassPermissions", mode="plan")
+        self.assert_silent(f"{cli} run planner --agent herdr-agents:planner-orchestrator -f /tmp/p.md "
+                           "-- --dangerously-skip-permissions", mode="plan")
+
+    def test_plan_mode_by_explicit_kind(self):
+        cli = shlex.quote(str(CLI))
+        for command in (
+            f"{cli} run planner-orchestrator --agent herdr-agents:planner-orchestrator --kind planner -f /tmp/p.md",
+            f"{cli} run planner-orchestrator --kind planner -f /tmp/p.md",
+            f"{cli} run research --kind research -f /tmp/p.md",
+            f"{cli} run general --kind readonly -f /tmp/p.md",
+        ):
+            with self.subTest(command):
+                self.assert_allowed(command, mode="plan")
+        for command in (
+            f"{cli} run explore --kind writer -f /tmp/p.md",
+            f"{cli} run plan --kind worker -f /tmp/p.md",
+            f"{cli} run x --kind implementer -f /tmp/p.md",
+            f"{cli} run x --kind bogus -f /tmp/p.md",
+            f"{cli} run x --kin planner -f /tmp/p.md",
+        ):
+            with self.subTest(command):
+                self.assert_silent(command, mode="plan")
+
+
+class PreWriteTest(IsolatedTestCase):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "repo"
+        self.adir = self.repo / ".agent-session" / "s1" / "task"
+        self.adir.mkdir(parents=True)
+
+    def kind_env(self, kind="planner", adir=None, **extra):
+        return self.herdr_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_KIND=kind, HERDR_AGENT_ID=f"{kind}-abc123",
+                              HERDR_ARTIFACTS_DIR=str(self.adir if adir is None else adir), **extra)
+
+    def hook(self, path, tool="Write", env=None, raw=None):
+        if raw is None:
+            key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+            raw = json.dumps({"session_id": "s1", "tool_name": tool, "permission_mode": "plan",
+                              "cwd": str(self.repo), "tool_input": {key: str(path), "content": "x"}})
+        code = (f"import sys; sys.path.insert(0, {str(LIB)!r}); from herdragent.hooks import pre_tool; "
+                "sys.exit(pre_tool.main(['pre-write']))")
+        proc = subprocess.run([sys.executable, "-c", code], input=raw, capture_output=True, text=True, timeout=30,
+                              env=env if env is not None else self.kind_env())
+        r = Result(proc)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def decision(self, *a, **kw):
+        r = self.hook(*a, **kw)
+        return r.json()["hookSpecificOutput"]["permissionDecision"] if r.stdout else None
+
+    def test_inside_allowed(self):
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            for path in (self.adir / "plan.md", self.adir / "mockups" / "new" / "a.html", self.adir):
+                with self.subTest(tool=tool, path=path):
+                    self.assertEqual(self.decision(path, tool=tool), "allow")
+
+    def test_outside_denied(self):
+        for path in (self.repo / "src.py", self.repo / ".agent-session" / "s1" / "other.md",
+                     self.adir / ".." / "x.md", self.adir / ".." / "task-evil" / "x.md", "/etc/passwd"):
+            with self.subTest(path=path):
+                r = self.hook(path)
+                out = r.json()["hookSpecificOutput"]
+                self.assertEqual(out["permissionDecision"], "deny")
+                self.assertIn("artifacts directory", out["permissionDecisionReason"])
+
+    def test_symlink_escape_denied(self):
+        outside = self.repo / "secret"
+        outside.mkdir()
+        (self.adir / "link").symlink_to(outside)
+        (self.adir / "flink").symlink_to(self.repo / "code.py")
+        self.assertEqual(self.decision(self.adir / "link" / "x.md"), "deny")
+        self.assertEqual(self.decision(self.adir / "flink"), "deny")
+
+    def test_symlinked_artifacts_dir_resolved(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.adir)
+        self.assertEqual(self.decision(self.adir / "p.md", env=self.kind_env(adir=alias)), "allow")
+        self.assertEqual(self.decision(alias / "p.md"), "allow")
+
+    def test_fail_closed(self):
+        self.assertEqual(self.decision("plan.md"), "deny")
+        self.assertEqual(self.decision(self.adir / "p.md", env=self.kind_env(adir="")), "deny")
+        self.assertEqual(self.decision(self.adir / "p.md", env=self.kind_env(adir="relative/dir")), "deny")
+        self.assertEqual(self.decision(self.repo / "p.md", env=self.kind_env(adir=self.repo)), "deny")
+        for raw in ("nope", "[]", json.dumps({"tool_name": "Write", "tool_input": "x"}),
+                    json.dumps({"tool_name": "Write", "tool_input": {"file_path": 5}})):
+            with self.subTest(raw):
+                self.assertEqual(self.decision(None, raw=raw), "deny")
+
+    def test_only_orchestrator_kinds_guarded(self):
+        for kind in ("writer", "worker", "readonly", "vault", "verifier", "legacy", "bogus"):
+            with self.subTest(kind):
+                self.assertIsNone(self.decision(self.repo / "src.py", env=self.kind_env(kind)))
+        self.assertIsNone(self.decision(self.repo / "src.py", env=self.herdr_env()))
+        self.assertIsNone(self.decision(self.repo / "src.py", env=self.make_env()))
+
+    def test_opt_outs(self):
+        env = self.kind_env(HERDR_AGENTS_AUTO_ALLOW="off")
+        self.assertIsNone(self.decision(self.adir / "p.md", env=env))
+        self.assertEqual(self.decision(self.repo / "src.py", env=env), "deny")
+        self.assertIsNone(self.decision(self.repo / "src.py", env=self.kind_env(HERDR_AGENTS="off")))
 
 
 if __name__ == "__main__":

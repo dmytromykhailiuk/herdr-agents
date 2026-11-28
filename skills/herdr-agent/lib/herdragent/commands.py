@@ -1,15 +1,19 @@
 import json
 import os
+import re
 import shutil
 import sys
 import time
 
-from . import INTEGRATION, __version__, core
-from .core import EXIT_BLOCKED, EXIT_ERR, EXIT_NORESULT, EXIT_OK, die, log
+from . import INTEGRATION, __version__, artifacts, core, policy
+from .core import EXIT_BLOCKED, EXIT_ERR, EXIT_NORESULT, EXIT_OK, EXIT_USAGE, die, log
 from .herdr import HerdrError, agent_info, herdr, pane_exists, screen
-from .results import STATUS_EXIT, agent_dir, cli_ref, emit, iter_metas, load_meta, read_result, save_meta
+from .results import (DONE_FILE, STATUS_EXIT, agent_dir, cli_ref, emit, iter_metas, load_meta, read_done,
+                      read_result, save_meta)
 from .spawn import do_spawn, launches_call, read_prompt, require_herdr, send_prompt
-from .waiting import close_agent, finish, wait_turn
+from .waiting import close_agent, close_orphans, close_tree, finish, wait_any
+
+PATH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
 def cmd_spawn(args):
@@ -26,14 +30,14 @@ def cmd_run(args):
         emit(meta, status, None, args.json, extra)
         return STATUS_EXIT.get(status, EXIT_ERR)
     log(f"spawned {meta['id']} in tab {meta['tab_id']}; waiting")
-    status, text, extra = wait_turn(meta, args.timeout)
+    status, text, extra = wait_any(meta, args.timeout)
     return finish(meta, status, text, extra, args, close_on_done=not args.keep)
 
 
 def cmd_wait(args):
     require_herdr()
     meta = load_meta(args.id)
-    status, text, extra = wait_turn(meta, args.timeout)
+    status, text, extra = wait_any(meta, args.timeout)
     return finish(meta, status, text, extra, args, close_on_done=args.close)
 
 
@@ -44,7 +48,7 @@ def cmd_send(args):
     if status != "working" or not args.wait:
         emit(meta, status, None, args.json, extra)
         return EXIT_OK if status == "working" else STATUS_EXIT.get(status, EXIT_ERR)
-    status, text, extra = wait_turn(meta, args.timeout)
+    status, text, extra = wait_any(meta, args.timeout)
     return finish(meta, status, text, extra, args, close_on_done=args.close)
 
 
@@ -103,6 +107,8 @@ def cmd_status(args):
     meta["live"] = live_status(meta)
     r = read_result(meta)
     meta["has_result"] = bool(r and r.get("written_at_ns", 0) > meta.get("last_prompt_at_ns", 0))
+    if meta.get("interactive"):
+        meta["done"] = read_done(meta)
     print(json.dumps(meta, indent=2, ensure_ascii=False))
     return EXIT_OK
 
@@ -132,6 +138,9 @@ def cmd_close(args):
     meta = load_meta(args.id)
     if not args.force and live_status(meta) == "working":
         die(f"{args.id} is still working; pass --force to close anyway")
+    children = close_tree(meta["id"], force=True)
+    if children:
+        log(f"{args.id}: closed descendants {', '.join(children)}")
     closed = close_agent(meta, keep_files=args.keep_files)
     log(f"{args.id}: closed {closed or 'nothing (already gone)'}; files {'kept' if args.keep_files else 'removed'}")
     return EXIT_OK
@@ -161,6 +170,95 @@ def cmd_gc(args):
             print(f"close {name} (idle since before cutoff)")
             if not args.dry_run:
                 close_agent(meta)
+    if args.orphans:
+        close_orphans(dry_run=args.dry_run, out=print)
+    if args.artifacts:
+        gc_artifacts(args)
+    return EXIT_OK
+
+
+def gc_artifacts(args):
+    cwd = os.path.realpath(os.path.expanduser(args.cwd or os.getcwd()))
+    current = artifacts.root_sid()
+    for d in artifacts.old_session_dirs(cwd, args.older_than * 3600):
+        if d.name == current:
+            continue
+        print(f"remove artifacts {d}")
+        if not args.dry_run:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def checked_path(value, what):
+    if not value or not os.path.isabs(value):
+        die(f"{what} must be an absolute path: {value!r}", EXIT_USAGE)
+    path = os.path.normpath(value)
+    if not os.path.exists(path):
+        die(f"{what} does not exist: {path}", EXIT_USAGE)
+    if artifacts.is_inside(path, core.agent_root()):
+        die(f"{what} is inside the herdr-agents state directory ({core.agent_root()}), which is removed when "
+            f"the tab closes; write it under ${artifacts.ENV_DIR} instead: {path}", EXIT_USAGE)
+    return path
+
+
+def parse_paths(items):
+    paths = {}
+    for item in items or []:
+        name, eq, value = item.partition("=")
+        if not eq or not PATH_NAME_RE.match(name):
+            die(f"invalid --path {item!r} (expected NAME=ABSOLUTE_PATH)", EXIT_USAGE)
+        paths[name] = checked_path(value, f"--path {name}")
+    return paths
+
+
+def cmd_done(args):
+    d = os.environ.get("HERDR_AGENT_DIR")
+    if not d:
+        die("done works only inside an agent's tab (HERDR_AGENT_DIR is not set)", EXIT_USAGE)
+    try:
+        meta = core.read_json(os.path.join(d, "meta.json"))
+    except (OSError, ValueError):
+        die(f"no agent meta in {d}", EXIT_USAGE)
+    if not meta.get("interactive"):
+        die(f"{meta.get('id')} is not interactive: its final message is its result, `done` is not used", EXIT_USAGE)
+    kind = meta.get("kind")
+    allowed = policy.done_statuses(kind)
+    if args.status not in allowed:
+        die(f"status {args.status!r} is not allowed for kind {kind} (allowed: {', '.join(allowed)})", EXIT_USAGE)
+    result_file = checked_path(args.result_file, "--result-file")
+    if not os.path.isfile(result_file):
+        die(f"--result-file is not a file: {result_file}", EXIT_USAGE)
+    paths = parse_paths(args.path)
+    fmt = artifacts.format_for(kind, args.status)
+    if fmt:
+        target = paths.get(fmt) or result_file
+        problems = artifacts.validate_file(target, fmt)
+        if problems:
+            die(f"{target} does not follow the {fmt} format (docs/TASKS-FORMAT.md):\n- " + "\n- ".join(problems),
+                EXIT_USAGE)
+    doc = {"status": args.status, "result_file": result_file, "paths": paths, "at_ns": time.time_ns(),
+           "session_id": meta.get("session_id")}
+    core.write_json(os.path.join(d, DONE_FILE), doc)
+    print(f"Done: status {args.status!r} recorded ({result_file}). The tab will be closed by the parent agent; "
+          f"nothing else to do.")
+    return EXIT_OK
+
+
+def cmd_artifacts(args):
+    cwd = os.path.realpath(os.path.expanduser(args.cwd or os.getcwd()))
+    if args.task:
+        path = artifacts.task_dir(args.task, cwd=cwd)
+    elif os.environ.get(artifacts.ENV_DIR):
+        path = os.environ[artifacts.ENV_DIR]
+        os.makedirs(path, exist_ok=True)
+    else:
+        sid = artifacts.root_sid()
+        if not sid:
+            die("no session id (HERDR_ROOT_SESSION_ID / CLAUDE_CODE_SESSION_ID unset); pass --task inside a "
+                "Claude session", EXIT_USAGE)
+        path = artifacts.root_dir(cwd, sid)
+        path.mkdir(parents=True, exist_ok=True)
+        artifacts.ensure_excluded(cwd)
+    print(path)
     return EXIT_OK
 
 

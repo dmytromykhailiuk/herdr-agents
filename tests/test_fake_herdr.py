@@ -2,8 +2,13 @@ import json
 import os
 import subprocess
 import sys
+from unittest import mock
 
-from _base import FAKES, IsolatedTestCase, REPO
+from _base import FAKES, IsolatedTestCase, LIB, REPO
+
+sys.path.insert(0, str(LIB))
+
+from herdragent import herdr as hd  # noqa: E402
 
 
 class FakeHerdrTest(IsolatedTestCase):
@@ -184,6 +189,45 @@ class FakeHerdrTest(IsolatedTestCase):
         self.assertEqual(pane["agent_session"]["value"], "sid-9")
         self.assertEqual([p["pane_id"] for p in self.result("agent", "list")["agents"]], ["w1:p9"])
 
+    def test_focus_state_and_tab_focus(self):
+        first = self.create_tab("one")
+        second = self.result("tab", "create", "--workspace", "w1", "--cwd", str(self.root), "--label", "two",
+                             "--focus")
+        t1, t2 = first["tab"]["tab_id"], second["tab"]["tab_id"]
+        self.assertFalse(first["tab"]["focused"])
+        self.assertTrue(second["tab"]["focused"])
+        self.assertTrue(second["root_pane"]["focused"])
+        res = self.result("tab", "focus", t1)
+        self.assertEqual(res["type"], "tab_focused")
+        self.assertTrue(res["tab"]["focused"])
+        self.assertTrue(self.result("tab", "get", t1)["tab"]["focused"])
+        self.assertFalse(self.result("tab", "get", t2)["tab"]["focused"])
+        self.assertTrue(self.result("pane", "get", first["root_pane"]["pane_id"])["pane"]["focused"])
+        self.assertEqual(self.fake_read()["focused_tab"], t1)
+        self.assertIn(["tab", "focus", t1], self.fake_calls(mutating=True))
+        self.assertEqual(self.error("tab", "focus", "w1:tNOPE")["code"], "tab_not_found")
+        self.herdr("tab", "close", t1)
+        self.assertIsNone(self.fake_read()["focused_tab"])
+
+    def test_focused_tab_knob(self):
+        self.fake_add_pane("w1:p1", "w1:t1")
+        self.assertFalse(self.result("tab", "get", "w1:t1")["tab"]["focused"])
+        self.fake_set(focused_tab="w1:t1")
+        self.assertTrue(self.result("tab", "get", "w1:t1")["tab"]["focused"])
+
+    def test_notification_show_records_calls(self):
+        res = self.result("notification", "show", "a-1 is waiting", "--body", "planner: answer", "--sound", "request")
+        self.assertEqual(res, {"reason": "shown", "shown": True, "type": "notification_show"})
+        self.fake_set(notification_client=False)
+        res = self.result("notification", "show", "second", "--body", "b")
+        self.assertEqual(res, {"reason": "disabled", "shown": False, "type": "notification_show"})
+        self.assertEqual(self.fake_read()["notifications"], [
+            {"title": "a-1 is waiting", "body": "planner: answer", "sound": "request", "shown": True},
+            {"title": "second", "body": "b", "sound": None, "shown": False},
+        ])
+        self.assertEqual(len([c for c in self.fake_calls(mutating=True) if c[:2] == ["notification", "show"]]), 2)
+        self.assertEqual(self.error("notification", "show")["code"], "usage")
+
     def test_send_keys(self):
         pane_id = self.create_tab()["root_pane"]["pane_id"]
         self.herdr("pane", "send-keys", pane_id, "enter")
@@ -231,14 +275,74 @@ class FakeHerdrTest(IsolatedTestCase):
         self.assertTrue(os.access(REPO / "skills" / "herdr-agent" / "bin" / "herdr-agent", os.X_OK))
 
 
+class HerdrHelpersTest(IsolatedTestCase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict(os.environ, self.herdr_env(), clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_tab_focused(self):
+        self.fake_add_pane("w1:p1", "w1:t1")
+        self.fake_add_pane("w1:p2", "w1:t2")
+        self.fake_set(focused_tab="w1:t2")
+        self.assertFalse(hd.tab_focused("w1:t1"))
+        self.assertTrue(hd.tab_focused("w1:t2"))
+        self.assertFalse(hd.tab_focused("w1:tNOPE"))
+        self.assertFalse(hd.tab_focused(None))
+
+    def test_tab_focused_herdr_missing(self):
+        with mock.patch.dict(os.environ, {"HERDR_BIN_PATH": str(self.root / "no-herdr")}):
+            self.assertFalse(hd.tab_focused("w1:t1"))
+            self.assertIsNone(hd.pane_tab("w1:p1"))
+            with mock.patch.object(hd, "log"):
+                self.assertFalse(hd.focus_tab("w1:t1"))
+                self.assertFalse(hd.notify("t", "b"))
+
+    def test_focus_tab(self):
+        self.fake_add_pane("w1:p1", "w1:t1")
+        self.assertTrue(hd.focus_tab("w1:t1"))
+        self.assertEqual(self.fake_read()["focused_tab"], "w1:t1")
+        self.assertIn(["tab", "focus", "w1:t1"], self.fake_calls())
+        with mock.patch.object(hd, "log") as log:
+            self.assertFalse(hd.focus_tab("w1:tNOPE"))
+        log.assert_called_once()
+        calls = len(self.fake_calls())
+        self.assertFalse(hd.focus_tab(""))
+        self.assertEqual(len(self.fake_calls()), calls)
+
+    def test_pane_tab_follows_moved_pane(self):
+        self.fake_add_pane("w1:p1", "w1:t1")
+        self.assertEqual(hd.pane_tab("w1:p1"), "w1:t1")
+        state = self.fake_read()
+        state["panes"]["w1:p1"]["tab_id"] = "w1:t7"
+        self.fake_write(state)
+        self.assertEqual(hd.pane_tab("w1:p1"), "w1:t7")
+        self.assertIsNone(hd.pane_tab("w1:pNOPE"))
+        self.assertIsNone(hd.pane_tab(None))
+
+    def test_notify(self):
+        self.assertTrue(hd.notify("a-1 is waiting for you", "planner: an answer is needed"))
+        self.assertEqual(self.fake_calls()[-1], ["notification", "show", "a-1 is waiting for you",
+                                                 "--body", "planner: an answer is needed", "--sound", "request"])
+        self.fake_set(notification_client=False)
+        self.assertFalse(hd.notify("t", "b", sound="none"))
+        self.assertEqual(self.fake_read()["notifications"][-1],
+                         {"title": "t", "body": "b", "sound": "none", "shown": False})
+        self.fake_set(notification_error={"code": "boom", "message": "no"})
+        with mock.patch.object(hd, "log") as log:
+            self.assertFalse(hd.notify("t", "b"))
+        log.assert_called_once()
+
+
 class ShimTest(IsolatedTestCase):
     def test_version_and_path(self):
         from _base import CLI
         v = self.run_cli("version")
         self.assertEqual(v.returncode, 0, v.stderr)
-        self.assertIn("0.1.2", v.stdout)
+        self.assertIn("0.2.0", v.stdout)
         j = self.run_cli("version", "--json")
-        self.assertEqual(j.json(), {"version": "0.1.2", "integration": 2})
+        self.assertEqual(j.json(), {"version": "0.2.0", "integration": 3})
         p = self.run_cli("path")
         self.assertEqual(p.stdout.strip(), str(CLI))
 

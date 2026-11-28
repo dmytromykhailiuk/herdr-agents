@@ -10,6 +10,10 @@ Exit codes (spawn/wait/run/send):
   0 done   1 error   2 usage   3 blocked (needs input)   4 timeout
   5 agent died / tab closed   6 finished but no result captured
   7 api_error (turn ended on a Claude Code API error; tab and files kept)   130 interrupted
+
+Interactive agents (--interactive, automatic for orchestrator kinds) talk to the user in
+their own tab and finish only with `herdr-agent done`; run/wait/send then print one JSON
+{status, result_file, paths} and never return on a dialog or an idle turn.
 """
 import importlib
 import sys
@@ -21,6 +25,8 @@ HOOK_ROUTES = {
     "session-start": ("hooks.session_start", False),
     "pre-agent": ("hooks.pre_tool", True),
     "pre-bash": ("hooks.pre_tool", True),
+    "pre-write": ("hooks.pre_tool", True),
+    "pre-exit-plan": ("hooks.plan_exit", False),
     "stop": ("hooks.stop", False),
     "session-end": ("hooks.session_end", False),
 }
@@ -66,7 +72,7 @@ def route_module(argv, routes, prefix):
 def build_parser():
     import argparse
 
-    from . import commands
+    from . import commands, policy
 
     ap = argparse.ArgumentParser(prog="herdr-agent", description=__doc__, allow_abbrev=False,
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -98,7 +104,18 @@ def build_parser():
         p.add_argument("--read-only", action="store_true",
                        help="read-only preset: disable editing tools and ask for read-only research")
         p.add_argument("--workspace", help="herdr workspace (default: caller's)")
-        p.add_argument("--focus", action="store_true", help="switch to the new tab")
+        p.add_argument("--focus", nargs="?", const="always", choices=["auto", "always", "never"],
+                       help="switch to the new tab: always (bare --focus), never, or auto = only when the "
+                            "caller's tab is focused (default: auto for interactive agents, never otherwise)")
+        p.add_argument("--kind", choices=list(policy.ALL_KINDS),
+                       help="agent kind for the allow-list (default: inferred from the role/--agent)")
+        p.add_argument("--interactive", action="store_true",
+                       help="the agent talks to the user in its tab and finishes with `herdr-agent done` "
+                            "(automatic for orchestrator kinds)")
+        p.add_argument("--task", metavar="SLUG",
+                       help="artifacts task directory <repo>/.agent-session/<root session>/<SLUG>/")
+        p.add_argument("--artifacts-dir", metavar="DIR",
+                       help="reuse an existing artifacts directory (e.g. to restart an orchestrator)")
         p.add_argument("--env", action="append", metavar="KEY=VAL",
                        help="extra environment variable for the agent's tab (repeatable)")
         p.add_argument("--start-timeout", type=float, default=60, help="seconds (default 60)")
@@ -170,8 +187,23 @@ def build_parser():
     p = add("gc", help="remove dirs of agents whose tabs are gone")
     p.add_argument("--older-than", type=float, default=24, help="hours (default 24)")
     p.add_argument("--close-idle", action="store_true", help="also close idle agents older than cutoff")
+    p.add_argument("--orphans", action="store_true", help="also close live agents whose parent agent is gone")
+    p.add_argument("--artifacts", action="store_true",
+                   help="also remove .agent-session/<session> directories older than --older-than")
+    p.add_argument("--cwd", help="repo for --artifacts (default: current)")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=commands.cmd_gc)
+
+    p = add("done", help="finish an interactive agent: record its status and result paths")
+    p.add_argument("--status", required=True)
+    p.add_argument("--result-file", required=True, metavar="ABS_PATH")
+    p.add_argument("--path", action="append", metavar="NAME=ABS_PATH", help="extra result path (repeatable)")
+    p.set_defaults(fn=commands.cmd_done)
+
+    p = add("artifacts", help="print (and create) the session or task artifacts directory")
+    p.add_argument("--task", metavar="SLUG")
+    p.add_argument("--cwd", help="repo (default: current)")
+    p.set_defaults(fn=commands.cmd_artifacts)
 
     p = add("path", help="print the absolute path of this CLI")
     p.set_defaults(fn=commands.cmd_path)
@@ -180,7 +212,7 @@ def build_parser():
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=commands.cmd_version)
 
-    add("hook", help="Claude Code hook entry points: session-start, session-end, pre-agent, pre-bash, stop")
+    add("hook", help="Claude Code hook entry points: session-start, session-end, pre-agent, pre-bash, pre-write, pre-exit-plan, stop")
     add("herdr", help="Herdr plugin entry points: startup, status")
     add("setup", help="install hooks, permissions, bin link and the Herdr plugin", add_help=False)
     add("doctor", help="check the installation", add_help=False)

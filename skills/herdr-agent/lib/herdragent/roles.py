@@ -1,10 +1,12 @@
 import re
 import shlex
 
-from . import core
+from . import core, policy
 
 READ_ONLY_ROLES = ("explore", "plan")
 READONLY_DISALLOWED = ("Edit", "Write", "NotebookEdit", "MultiEdit", "Agent", "Task", "EnterPlanMode", "ExitPlanMode")
+WORKER_DISALLOWED = ("Edit", "Write", "NotebookEdit", "MultiEdit")
+ORCHESTRATOR_DISALLOWED = ("Edit", "NotebookEdit", "MultiEdit")
 DISALLOWED_FLAGS = ("--disallowedTools", "--disallowed-tools")
 
 SYSTEM_PROMPT = (
@@ -48,9 +50,53 @@ DELEGATE_TEMPLATE = (
 )
 
 
-def delegate_prompt(cli_path=None):
+WRITER_PROMPT = (
+    "You are a writer: you edit project files for the task you are given. Do not delegate and do not start "
+    "sub-agents. Touch only the files the task names; when parallel writers share contracts, follow them "
+    "exactly. Do not leave comments in code, except where the implementation is truly non-obvious and the "
+    "comment explains why this solution was chosen over a simpler one. Do not commit, push or bump versions "
+    "unless the task says so. End with the list of changed files (absolute paths) and a `## Decisions` "
+    "section, one line per decision."
+)
+
+INTERACTIVE_TEMPLATE = (
+    "You are an interactive orchestrator running in a separate Herdr tab, started by a parent Claude session. "
+    "You talk to the user directly in this tab: ask with AskUserQuestion (one plain sentence of context, "
+    "concrete options), write user-facing text in the user's language (as their own instructions set it), and never expect the parent to answer for the "
+    "user. Ending a turn or asking a question does not finish your task, and the parent does not see your "
+    "messages. You finish only by running `{cli} done --status <STATUS> --result-file <ABSOLUTE_PATH> "
+    "[--path <name>=<ABSOLUTE_PATH>]...` after writing your result file; allowed statuses: {statuses}. "
+    "Write result files under $HERDR_ARTIFACTS_DIR, never inside the herdr-agents state directory. The parent "
+    "receives only the status and the paths, so put everything it or the next agent needs into those files. "
+    "Do not leave background tasks running when you finish."
+)
+
+ORCHESTRATOR_DELEGATE_TEMPLATE = (
+    "You do not do the task work yourself: you do not edit project files and you do not write files outside "
+    "$HERDR_ARTIFACTS_DIR (not through the shell either). Delegate the work to sub-agents with "
+    "`{cli} run <role> --kind <kind> ...` (one background Bash call per parallel agent; see the herdr-agent "
+    "skill for model/effort guidance). Kinds you may launch: {kinds}; any other kind is rejected. Give each "
+    "sub-agent a self-contained prompt with the shared contracts it needs and ask for a short summary plus "
+    "file paths. Parallel writers must work on non-overlapping files."
+)
+
+
+def _cli(cli_path=None):
     path = cli_path if cli_path is not None else core.CLI_PATH
-    return DELEGATE_TEMPLATE.format(cli=shlex.quote(path) if path else "herdr-agent")
+    return shlex.quote(path) if path else "herdr-agent"
+
+
+def delegate_prompt(cli_path=None):
+    return DELEGATE_TEMPLATE.format(cli=_cli(cli_path))
+
+
+def interactive_prompt(kind, cli_path=None):
+    return INTERACTIVE_TEMPLATE.format(cli=_cli(cli_path), statuses=", ".join(policy.done_statuses(kind)))
+
+
+def orchestrator_delegate_prompt(kind, cli_path=None):
+    kinds = policy.allowed_children(kind)
+    return ORCHESTRATOR_DELEGATE_TEMPLATE.format(cli=_cli(cli_path), kinds=", ".join(kinds) if kinds else "none")
 
 
 DELEGATE_PROMPT = delegate_prompt()
@@ -63,19 +109,35 @@ def sanitize_role(role):
     return (r[:24].rstrip("-")) or "agent"
 
 
-def is_read_only(role, read_only=False):
+def is_read_only(role, read_only=False, kind=None):
+    if kind is not None:
+        return bool(read_only) or kind == policy.READONLY
     return bool(read_only) or sanitize_role(role) in READ_ONLY_ROLES
 
 
-def system_prompt(role, read_only=False, delegate=False, cli_path=None):
-    parts = [SYSTEM_PROMPT]
-    if is_read_only(role, read_only):
+def system_prompt(role, read_only=False, delegate=False, cli_path=None, kind=None, interactive=False):
+    parts = [interactive_prompt(kind, cli_path) if interactive else SYSTEM_PROMPT]
+    if is_read_only(role, read_only, kind):
         parts.append(READONLY_PROMPT)
-    if sanitize_role(role) == "plan":
+    if sanitize_role(role) == "plan" and kind in (None, policy.READONLY):
         parts.append(PLAN_PROMPT)
-    if delegate:
+    if kind == policy.WRITER:
+        parts.append(WRITER_PROMPT)
+    if policy.is_orchestrator(kind):
+        parts.append(orchestrator_delegate_prompt(kind, cli_path))
+    elif delegate:
         parts.append(delegate_prompt(cli_path))
     return " ".join(parts)
+
+
+def disallowed_for(role, read_only=False, kind=None, env=None):
+    if is_read_only(role, read_only, kind):
+        return READONLY_DISALLOWED
+    if kind == policy.WORKER and not policy.legacy_policy(env):
+        return WORKER_DISALLOWED
+    if policy.is_orchestrator(kind):
+        return ORCHESTRATOR_DISALLOWED
+    return ()
 
 
 def split_tool_list(value):
@@ -133,7 +195,8 @@ def has_permission_override(user_args):
 
 def build_claude_args(*, settings_path, session_id, name, role, model=None, effort=None,
                       permission_mode="auto", read_only=False, agent=None, delegate=False,
-                      no_system_prompt=False, user_args=(), cli_path=None):
+                      no_system_prompt=False, user_args=(), cli_path=None, kind=None, interactive=False,
+                      env=None):
     user_args = list(user_args)
     args = ["--settings", settings_path, "--session-id", session_id, "--name", name]
     if agent:
@@ -144,9 +207,10 @@ def build_claude_args(*, settings_path, session_id, name, role, model=None, effo
         args += ["--effort", effort]
     if permission_mode and not has_permission_override(user_args):
         args += ["--permission-mode", permission_mode]
-    if is_read_only(role, read_only):
-        user_args, disallowed = merge_disallowed(READONLY_DISALLOWED, user_args)
+    base = disallowed_for(role, read_only, kind, env)
+    if base:
+        user_args, disallowed = merge_disallowed(base, user_args)
         args += ["--disallowedTools", ",".join(disallowed)]
     if not no_system_prompt:
-        args += ["--append-system-prompt", system_prompt(role, read_only, delegate, cli_path)]
+        args += ["--append-system-prompt", system_prompt(role, read_only, delegate, cli_path, kind, interactive)]
     return args + user_args

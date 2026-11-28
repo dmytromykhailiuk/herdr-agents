@@ -269,6 +269,28 @@ class RestoreScenarios(RestoreTestCase):
         self.assertTrue(meta["restored"])
         self.assertIn("missing (reboot?)", res.stdout)
 
+    def test_reboot_meta_keeps_kind_and_interactive(self):
+        rec = self.record()
+        art = str(self.root / ".agent-session" / "s1" / "task")
+        rec["env"].update(HERDR_AGENT_KIND="planner", HERDR_AGENT_INTERACTIVE="1", HERDR_ARTIFACTS_DIR=art,
+                          HERDR_AGENT_PARENT_ID="main-agent-1")
+        self.record(env=rec["env"])
+        self.fake_add_pane("w1:p2", "w1:t2", cwd=self.cwd)
+        self.startup()
+        meta = self.read_meta()
+        self.assertEqual(meta["kind"], "planner")
+        self.assertIs(meta["interactive"], True)
+        self.assertEqual(meta["artifacts_dir"], art)
+        self.assertEqual(meta["parent_agent_id"], "main-agent-1")
+
+    def test_reboot_meta_non_interactive_without_kind(self):
+        self.record()
+        self.fake_add_pane("w1:p2", "w1:t2", cwd=self.cwd)
+        self.startup()
+        meta = self.read_meta()
+        self.assertIsNone(meta["kind"])
+        self.assertIs(meta["interactive"], False)
+
     def test_busy_shell_retried_not_killed(self):
         self.record()
         self.fake_add_pane("w1:p2", "w1:t2", cwd=self.cwd, shell_ready_after=3)

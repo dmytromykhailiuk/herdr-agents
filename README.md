@@ -210,6 +210,17 @@ herdr-agent herdr startup --dry-run   # one pass, prints decisions, changes noth
 Logs: `<state>/restore.log` (and `$HERDR_PLUGIN_STATE_DIR/restore.log` when Herdr sets it). The `startup` hook detaches into the
 background when Herdr runs it and always exits 0.
 
+### Orchestrator kinds (0.2.0)
+
+Inside Herdr, main routes work to seven orchestrator agents (`triage`, `research`, `planner`, `design`, `critic`, `implementer`,
+`verify`), each started with `--agent herdr-agents:<name> --kind <kind>`. An allow-list decides who may launch whom (`run`/`spawn`
+`--kind`, leaf kinds `readonly`, `writer`, `worker`, `vault`, `verifier`). Orchestrators run interactively (`--interactive`), end
+with `herdr-agent done --status <s> --result-file <f>`, keep their files in `.agent-session/<session>/<task>/`
+(`--task SLUG`, `herdr-agent artifacts`) and may write only there: the write guard does not cover writes through Bash. Focus follows
+the active agent (`--focus auto|always|never`); `gc --orphans` and `gc --artifacts` clean up. Needs `version --json` integration 3;
+agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind`. `HERDR_AGENTS_POLICY=legacy` restores the old worker tools. Details:
+`docs/DESIGN.md` section 13, `docs/TASKS-FORMAT.md`.
+
 ## Configuration
 
 | Variable | Default | Effect |
@@ -219,6 +230,7 @@ background when Herdr runs it and always exits 0.
 | `HERDR_AGENTS_REDIRECT` | on | `off` stops denying the Agent tool inside Herdr. |
 | `HERDR_AGENTS_PASSTHROUGH` | `claude-code-guide,statusline-setup` | Comma-separated Agent `subagent_type`s that are not redirected. |
 | `HERDR_AGENTS_AUTO_ALLOW` | on | `off` stops the pre-bash hook from auto-allowing `herdr-agent` commands. |
+| `HERDR_AGENTS_POLICY` | enforced | `legacy` restores the pre-0.2.0 worker tools. |
 | `HERDR_AGENTS_RECORD` | on | `off` stops recording main sessions for restore. |
 | `HERDR_AGENTS_RESTORE` | on | `off` disables the restore startup hook. |
 | `HERDR_AGENTS_RESTORE_GRACE_S` | `600` | How long restore waits for native relaunches. |

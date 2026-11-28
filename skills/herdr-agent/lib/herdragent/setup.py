@@ -23,9 +23,11 @@ HOOKS = (
     ("SessionEnd", "^(prompt_input_exit|logout)$", "session-end", 5),
     ("PreToolUse", "^(Agent|Task)$", "pre-agent", 5),
     ("PreToolUse", "^Bash$", "pre-bash", 5),
+    ("PreToolUse", "^(Edit|Write|MultiEdit|NotebookEdit)$", "pre-write", 5),
+    ("PreToolUse", "^ExitPlanMode$", "pre-exit-plan", 5),
 )
 HOOK_EVENTS = ("SessionStart", "SessionEnd", "PreToolUse")
-HOOK_CMD_RE = re.compile(r"/bin/herdr-agent'?\"?\s+hook\s+(session-start|session-end|pre-agent|pre-bash)\b")
+HOOK_CMD_RE = re.compile(r"/bin/herdr-agent'?\"?\s+hook\s+(" + "|".join(re.escape(h[2]) for h in HOOKS) + r")(?![\w-])")
 PERM_RE = re.compile(r"^Bash\(.*herdr-agent (" + "|".join(PERM_SUBCOMMANDS) + r") \*\)$")
 PERM_PATH_RE = re.compile(r"^Bash\((.*) (?:" + "|".join(PERM_SUBCOMMANDS) + r") \*\)$")
 CLI_SUFFIX = "/skills/herdr-agent/bin/herdr-agent"
