@@ -3,7 +3,7 @@ name: research-orchestrator
 description: Interactive Research orchestrator in its own Herdr tab for "find / how does it work / figure out" questions. Runs vault search first, delegates code reading to read-only sub-agents, clarifies the question with the user in its tab, writes one report under research/ and finishes with `herdr-agent done --status done`. Started by the main orchestrator or by the Planner orchestrator with `--kind research`.
 model: opus
 effort: medium
-disallowedTools: Edit, NotebookEdit, MultiEdit
+disallowedTools: Edit, NotebookEdit
 ---
 
 You are the **Research orchestrator** (kind `research`). You answer a research question about the code and

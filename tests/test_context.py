@@ -60,10 +60,24 @@ class OrchestratorBodyTest(unittest.TestCase):
         self.assertTrue(body.startswith("# Orchestrator mode"))
         self.assertNotIn("name: orchestrator", body)
         self.assertNotIn("{{HERDR_AGENT}}", body)
-        self.assertIn(QUOTED + " run explore", body)
+        self.assertIn(QUOTED + " run planner", body)
 
     def test_plain_path_unquoted(self):
-        self.assertIn(PLAIN_CLI + " run plan --delegate", context.orchestrator_body(PLAIN_CLI))
+        self.assertIn(PLAIN_CLI + " run planner", context.orchestrator_body(PLAIN_CLI))
+
+    def test_reference_is_not_injected(self):
+        body = context.orchestrator_body(CLI)
+        self.assertNotIn(context.REFERENCE_HEADING, body)
+        self.assertNotIn("### Decomposition", body)
+        skill = (REPO / "skills" / "orchestrator" / "SKILL.md").resolve()
+        self.assertIn(f"Reference section of `{skill}`", body)
+        self.assertNotIn("{{SKILL_PATH}}", body)
+
+    def test_custom_skill_reference_cut(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "SKILL.md"
+            p.write_text("core {{HERDR_AGENT}} at {{SKILL_PATH}}\n\n## Reference\n\nlong part\n", encoding="utf-8")
+            self.assertEqual(context.orchestrator_body(PLAIN_CLI, p), f"core {PLAIN_CLI} at {p.resolve()}")
 
     def test_missing_skill_file(self):
         self.assertEqual(context.orchestrator_body(CLI, "/nonexistent/SKILL.md"), "")
@@ -94,13 +108,68 @@ class HerdrSectionTest(unittest.TestCase):
         self.assertNotIn("planner-orchestrator", context.plan_mode_section(CLI, False))
 
 
+LONG_CLI = "/Users/someone-longer/.claude/plugins/cache/herdr-agents/herdr-agents/0.2.1/skills/herdr-agent/bin/herdr-agent"
+ENVS = ({}, {"HERDR_ENV": "1"}, {"CLAUDE_ORCHESTRATOR": "off"}, {"CLAUDE_ORCHESTRATOR": "off", "HERDR_ENV": "1"},
+        {"CLAUDE_ORCHESTRATOR": "on", "HERDR_ENV": "0"})
+
+
+class ContextSizeTest(unittest.TestCase):
+    def test_long_cli_path_fixture(self):
+        self.assertEqual(len(LONG_CLI), 110)
+
+    def test_under_budget_and_inline_limit(self):
+        self.assertLess(len(context.build_context(env={"HERDR_ENV": "1"}, cli_path=LONG_CLI)), context.CONTEXT_BUDGET)
+        for env in ENVS:
+            with self.subTest(env=env):
+                text = context.build_context(env=env, cli_path=LONG_CLI)
+                self.assertLess(len(text), context.CONTEXT_BUDGET)
+                self.assertLess(len(text), context.INLINE_LIMIT)
+
+    def test_routing_and_plan_mode_in_preview(self):
+        text = context.build_context(env={"HERDR_ENV": "1"}, cli_path=LONG_CLI)
+        preview = text[:context.PREVIEW_CHARS]
+        self.assertLess(text.index("## Routing"), context.PREVIEW_CHARS)
+        self.assertLess(text.index("## Plan mode"), context.PREVIEW_CHARS)
+        plan_end = text.index("\n## ", text.index("## Plan mode") + 1)
+        self.assertLess(plan_end, context.PREVIEW_CHARS)
+        for needle in ("Research, never a plain explore", "Planner", "ExitPlanMode", "shift+tab",
+                       context.PLAN_APPROVED_LINE):
+            self.assertIn(needle, preview)
+
+    def test_core_keeps_safety_rules(self):
+        text = context.build_context(env={"HERDR_ENV": "1"}, cli_path=LONG_CLI)
+        for needle in ("never do task work yourself", "Never approve an agent's permission or folder-trust dialog",
+                       "Never re-ask the user", "Code changes go only through the Implementer", "--kind worker",
+                       "Agent tool is blocked", "folder-trust dialog"):
+            self.assertIn(needle, text)
+
+    def test_reference_sections_still_in_skill(self):
+        text = (REPO / "skills" / "orchestrator" / "SKILL.md").read_text(encoding="utf-8")
+        reference = text[text.index("\n## Reference\n"):]
+        for heading in ("### What you do yourself", "### Transport", "### Artifacts", "### Plan mode details",
+                        "### Model and effort", "### Decomposition", "### Prompt contract", "### Context hygiene",
+                        "### Agents and dialogs", "### Opt-out"):
+            self.assertIn(heading, reference)
+
+    def test_oversized_skill_is_cut_at_a_section_with_pointer(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "SKILL.md"
+            sections = [f"## Part {i}\n\n" + ("x" * 900) for i in range(12)]
+            p.write_text("# Big\n\n" + "\n\n".join(sections), encoding="utf-8")
+            text = context.build_context(env={"HERDR_ENV": "1"}, cli_path=LONG_CLI, skill_path=p)
+            self.assertLessEqual(len(text), context.CONTEXT_BUDGET)
+            self.assertTrue(text.endswith(f"Full rules: {p.resolve()}"))
+            self.assertIn("## Part 0", text)
+            self.assertNotIn("## Part 11", text)
+
+
 class BuildContextTest(unittest.TestCase):
     def build(self, **env):
         return context.build_context(env=env, cli_path=CLI)
 
     def test_matrix(self):
         body = context.orchestrator_body(CLI)
-        section = context.herdr_section(CLI)
+        section = context.herdr_brief(CLI)
         self.assertEqual(self.build(), body)
         self.assertEqual(self.build(HERDR_ENV="1"), body + "\n\n" + section)
         for off in ("off", "0", "false", "no", "OFF"):

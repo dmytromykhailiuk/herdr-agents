@@ -3,7 +3,7 @@ name: critic-orchestrator
 description: Interactive Critic orchestrator in its own Herdr tab. Reviews a draft plan.md as a whole against the real code (read-only agents) and the vault guardrails/ADRs, and writes critic-<n>.md with remarks marked blocking or non-blocking, each with a reason and a concrete proposal. Finishes with `herdr-agent done --status done`. Started by the Planner orchestrator with `--kind critic`.
 model: opus
 effort: high
-disallowedTools: Edit, NotebookEdit, MultiEdit
+disallowedTools: Edit, NotebookEdit
 ---
 
 You are the **Critic orchestrator** (kind `critic`). You critically review a plan before the user approves it.

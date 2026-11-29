@@ -501,6 +501,38 @@ def cmd_plugin_unlink(state, args):
     return {"type": "ok"}
 
 
+def foreign_socket(state):
+    sock = os.environ.get("HERDR_SOCKET_PATH")
+    if not sock or not state.get("socket_path"):
+        return None
+    return None if os.path.realpath(sock) == os.path.realpath(state["socket_path"]) else os.path.realpath(sock)
+
+
+def foreign_agent(name, status="idle"):
+    return {"name": name, "agent_status": status, "pane_id": f"x:{name}", "tab_id": f"x:t-{name}",
+            "workspace_id": "x", "agent": "claude"}
+
+
+def foreign_call(state, sock, key, args):
+    session = (state.get("foreign_sessions") or {}).get(sock)
+    if not session or not session.get("running"):
+        raise Fail("server_not_running", f"no herdr server is running at {sock}")
+    if session.get("error"):
+        raise Fail(**session["error"])
+    agents = session.get("agents") or []
+    if key == ("agent", "list"):
+        return {"agents": [foreign_agent(a) for a in agents], "type": "agent_list"}
+    if key == ("agent", "get"):
+        if args and args[0] in agents:
+            return {"agent": foreign_agent(args[0]), "type": "agent_info"}
+        raise Fail("agent_not_found", f"agent target {args[0] if args else ''} not found")
+    if key == ("pane", "get"):
+        raise Fail("pane_not_found", f"pane {args[0] if args else ''} not found")
+    if key == ("tab", "get"):
+        raise Fail("tab_not_found", f"tab {args[0] if args else ''} not found")
+    raise Fail("unknown_command", f"fake foreign session does not support {' '.join(key)}", 2)
+
+
 def main():
     argv = sys.argv[1:]
     if not argv:
@@ -511,10 +543,14 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
     state = load()
     key = tuple(argv[:2])
-    state["calls"].append({"argv": argv, "mutating": key in MUTATING, "ts": time.time()})
+    sock = foreign_socket(state) if key != ("session", "list") else None
+    state["calls"].append({"argv": argv, "mutating": key in MUTATING, "ts": time.time(),
+                           **({"socket": sock} if sock else {})})
     rc, out, err = 0, None, None
     try:
-        if argv[0] == "--version":
+        if sock:
+            out = json.dumps({"id": envelope_id(argv), "result": foreign_call(state, sock, key, argv[2:])}) + "\n"
+        elif argv[0] == "--version":
             out = f"herdr {state['version']}\n"
         elif key == ("integration", "status"):
             out = state["integration_status"]

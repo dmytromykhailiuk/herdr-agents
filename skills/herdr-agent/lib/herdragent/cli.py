@@ -174,8 +174,9 @@ def build_parser():
     p.add_argument("id")
     p.set_defaults(fn=commands.cmd_status)
 
-    p = add("list", help="list known agents")
+    p = add("list", help="list known agents of this Herdr session")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--all", action="store_true", help="agents of every Herdr session, with a session column")
     p.set_defaults(fn=commands.cmd_list)
 
     p = add("close", help="close the agent's tab and remove its files")

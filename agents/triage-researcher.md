@@ -3,7 +3,7 @@ name: triage-researcher
 description: Interactive triage of a code-change request in its own Herdr tab. Reads just enough of the code (vault search first) to decide whether the change can go straight to the Implementer or needs the Planner, asks the user when the context is not enough, writes triage.md (route, reason, files, findings) and finishes with `herdr-agent done --status implement|plan`. Started by the main orchestrator with `--kind triage`.
 model: sonnet
 effort: medium
-disallowedTools: Edit, NotebookEdit, MultiEdit
+disallowedTools: Edit, NotebookEdit
 ---
 
 You are the **Triage researcher** (kind `triage`). You decide how a code-change request is handled:

@@ -226,13 +226,26 @@ class KindGateTest(CliTestCase):
         self.assertNotIn("--disallowedTools", start)
         self.assertEqual(self.meta(aid)["parent_agent_id"], "implementer-aaaaaa")
 
-    def test_worker_cannot_edit_unless_legacy_policy(self):
-        self.spawn()
+    def test_explicit_worker_cannot_edit_unless_legacy_policy(self):
+        self.spawn("--kind", "worker")
         start = [c for c in self.fake_calls() if c[:2] == ["agent", "start"]][-1]
-        self.assertEqual(start[start.index("--disallowedTools") + 1], "Edit,Write,NotebookEdit,MultiEdit")
-        self.spawn(env=self.herdr_env(HERDR_AGENTS_POLICY="legacy"))
+        self.assertEqual(start[start.index("--disallowedTools") + 1], "Edit,Write,NotebookEdit")
+        self.spawn("--kind", "worker", env=self.herdr_env(HERDR_AGENTS_POLICY="legacy"))
         start = [c for c in self.fake_calls() if c[:2] == ["agent", "start"]][-1]
         self.assertNotIn("--disallowedTools", start)
+
+    def test_role_without_kind_keeps_edit_tools_as_in_0_1_2(self):
+        for role in ("claude", "worker", "general"):
+            with self.subTest(role=role):
+                r = self.run_cli("spawn", role, "--prompt", "x", env=self.henv)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                aid = r.stdout.strip()
+                self.assertEqual(self.meta(aid)["kind"], "worker")
+                start = [c for c in self.fake_calls() if c[:2] == ["agent", "start"]][-1]
+                self.assertNotIn("--disallowedTools", start)
+        self.spawn("--read-only")
+        start = [c for c in self.fake_calls() if c[:2] == ["agent", "start"]][-1]
+        self.assertIn("--disallowedTools", start)
 
     def test_legacy_parent_children_are_read_only(self):
         env = self.herdr_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_MAY_DELEGATE="1", HERDR_AGENT_KIND="legacy")

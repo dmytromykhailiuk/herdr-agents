@@ -175,7 +175,15 @@ def interactive_done(meta, doc):
     marker = record_plan_approval(meta, doc)
     if marker:
         extra["plan_approval"] = marker
+        extra["hint"] = plan_approved_hint(doc)
     return "done", None, extra
+
+
+def plan_approved_hint(doc):
+    from .context import MODE_HINT, PLAN_APPROVED_LINE
+    plan = (doc.get("paths") or {}).get("plan") or doc.get("result_file") or "<plan path>"
+    line = PLAN_APPROVED_LINE.replace("<plan path>", plan)
+    return f"if plan mode is on, call ExitPlanMode with the one line \"{line}\". {MODE_HINT}"
 
 
 def turn_api_error(meta):
@@ -307,10 +315,12 @@ def parent_gone(meta, metas):
 
 
 def find_orphans():
+    from .sessions import current_socket, in_current
     metas = {name: m for name, m in iter_metas() if m}
+    current = current_socket()
     orphans = []
     for m in metas.values():
-        if not m.get("parent_agent_id") or m.get("closed"):
+        if not m.get("parent_agent_id") or m.get("closed") or not in_current(m, current):
             continue
         try:
             alive = agent_info(m["id"]) is not None or pane_exists(m.get("pane_id"))

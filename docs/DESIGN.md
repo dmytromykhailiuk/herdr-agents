@@ -121,7 +121,7 @@ watchdog, API-error auto-continue, close-only-what-we-created: **unchanged**. Ch
 | role / flag | permission mode | disallowed tools | system prompt addendum |
 |---|---|---|---|
 | default (any role) | `auto` (unchanged) | – | SYSTEM_PROMPT |
-| `explore`, or `--read-only` | `auto` | `Edit,Write,NotebookEdit,MultiEdit,Agent,Task,EnterPlanMode,ExitPlanMode` | + READONLY_PROMPT ("read-only research: never modify files or state; no installs, commits, writes; report findings with paths/lines") |
+| `explore`, or `--read-only` | `auto` | `Edit,Write,NotebookEdit,Agent,Task,EnterPlanMode,ExitPlanMode` | + READONLY_PROMPT ("read-only research: never modify files or state; no installs, commits, writes; report findings with paths/lines") |
 | `plan` | `auto` | same as explore | + READONLY_PROMPT + PLAN_PROMPT ("return a step-by-step plan, critical files, trade-offs, risks") |
 `--permission-mode plan` is deliberately NOT used: a sub-agent in plan mode gets the plan-mode reminder and ends turns with
 `ExitPlanMode`, which opens a dialog (exit 3). `--delegate` with read-only roles keeps `Agent` disallowed (it delegates via
@@ -160,7 +160,14 @@ Input: SessionStart payload (`session_id, source, cwd, transcript_path, agent_id
 1. Never raises; exit 0 always; `HERDR_AGENTS=off` → no-op.
 2. **Export**: if `CLAUDE_ENV_FILE` set and HERDR_ENV=1 → append `export HERDR_AGENT='<CLI_PATH>'` (once per file).
 3. **Inject** (only `source ∈ {startup, clear, compact}`, main session = depth 0/empty, entrypoint not `sdk*`, payload without
-   `agent_id`/`agent_type`): text = [orchestrator body if not `CLAUDE_ORCHESTRATOR` off] + [Herdr section if HERDR_ENV=1].
+   `agent_id`/`agent_type`): text = [orchestrator core if not `CLAUDE_ORCHESTRATOR` off] + [Herdr section if HERDR_ENV=1].
+   Since 0.2.1 the core is the orchestrator skill body up to its `## Reference` heading (with `{{SKILL_PATH}}` replaced
+   by the skill's absolute path, so the model can read the Reference on demand) followed by a short Herdr section (CLI path,
+   Agent tool blocked, folder trust); without the core (orchestrator off or skill missing) the full Herdr section below is
+   used. Claude Code caps `additionalContext` at 10,000 characters and shows only a 2,000-character preview of longer text,
+   so the result is kept under `CONTEXT_BUDGET` (8,000) and Routing and Plan mode end before character 2,000
+   (`tests/test_context.py`). Text over budget is cut at the last section heading that fits and ends with
+   `Full rules: <skill path>`.
    Output `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"<text>"}}`; print nothing when text empty.
 4. **Record** (any source, HERDR_ENV=1, HERDR_PANE_ID set, `HERDR_AGENT_ID` unset, not sdk, `HERDR_AGENTS_RECORD` not off):
    get the claude argv from `herdr pane process-info --pane $HERDR_PANE_ID` (foreground process whose argv0/name is `claude`),
@@ -309,7 +316,7 @@ Per-agent `settings.json` (written by spawn, unchanged shape):
 | `HERDR_AGENT_PARENT_ID` | set in agent tabs | agent id of the launching agent, when it is an agent; drives cascading close |
 | `HERDR_ARTIFACTS_DIR` | set for orchestrators and interactive agents | `.agent-session/<root_sid>/<slug>/`; the only place the R8 write guard lets orchestrator kinds write |
 | `HERDR_AGENT_INTERACTIVE` | set for `--interactive` agents | `1` when the parent waits for `done` |
-| `HERDR_AGENTS_POLICY` | (kinds enforced) | `legacy` restores the old worker tools (no `--disallowedTools` on `worker`) |
+| `HERDR_AGENTS_POLICY` | (kinds enforced) | `legacy` restores the old worker tools (no `--disallowedTools` on an explicit `--kind worker`) |
 | `HERDR_ROOT_SESSION_ID` | set in agent tabs | Claude session id of the depth-0 root: the inherited value, else the spawner's `CLAUDE_CODE_SESSION_ID`. Consumers attribute child edits to it, falling back to `HERDR_PARENT_SESSION_ID` |
 | `AGENT_VAULT_DIR`, `CLAUDE_VAULT_DIR` | unset | forwarded into agent tabs when set in the spawner's environment |
 | `HERDR_AGENT_MAX_DEPTH` | 2 | depth limit |
@@ -400,7 +407,10 @@ ids (`w1:t1`, `w1:p1A`, …) so code that formats ids is caught. Implements: `--
 `server reload-config`, `session list --json`. Knobs in state: `version`, `agent_start_error`, `start_blocked`, `shell_ready_after`,
 `auto_result` (on `agent prompt`, the fake reads the pane's recorded `--settings`, runs its Stop hook command with
 `{session_id, last_assistant_message: "RESULT: <prompt>", transcript_path}` in the tab env — exercises the real Stop hook),
-`api_error_first_turn`, `panes[*].process_argv`, `panes[*].agent_session`. S1 copies real JSON shapes from read-only calls
+`api_error_first_turn`, `panes[*].process_argv`, `panes[*].agent_session`. Sessions (0.2.1): `socket_path` is the fake's own
+socket; a call whose `HERDR_SOCKET_PATH` names another socket is answered from `foreign_sessions[<socket>]`
+(`{running, agents: [names], error?}`: `agent get/list`, `pane get`, `tab get`; `server_not_running` when absent or not
+running) and recorded with a `socket` field; `session list` returns `sessions`. S1 copies real JSON shapes from read-only calls
 (`herdr pane list`, `agent list`, `pane process-info`, `tab create` docs).
 
 ---
@@ -519,7 +529,8 @@ to the kinds it may launch; leaf kinds launch nobody; `planner` may launch `rese
 govern `main`, `legacy` and `worker` parents.
 
 **Interactive agents and `done`.** `--interactive` agents run as real sessions; the parent's `run`/`wait` returns only on a fresh
-`done.json` (`{status, result_file, paths, at_ns, session_id}`) written by `herdr-agent done`. Statuses per kind come from
+`done.json` (`{status, result_file, paths, at_ns, session_id}`; since 0.2.1 the full done record of section 14) written by
+`herdr-agent done`. Statuses per kind come from
 `policy.DONE_STATUSES`. Paths must be absolute and exist; a planner `approved` result and a verify `fixes_needed` result are
 checked against `docs/TASKS-FORMAT.md`. Stdout is one JSON line `{status, result_file, paths}`, exit 0.
 
@@ -532,8 +543,10 @@ tab on close. A blocked or idle unfocused agent triggers one `herdr notification
 **Write guard R8** (`pre-write`, matcher `Edit|Write|MultiEdit|NotebookEdit`). For orchestrator kinds only: allow when the realpath
 is inside `HERDR_ARTIFACTS_DIR`, deny otherwise; fail closed on a missing or relative path, a bad payload, an exception, or an
 artifacts dir without a `.agent-session` part. R8 does not cover writes through Bash (`echo > file`, `tee`, `sed -i`, ...): the
-orchestrator agent definitions disallow `Edit`, `NotebookEdit` and `MultiEdit` and prompt the model not to write elsewhere, but a
-Bash redirect is not intercepted.
+orchestrator agent definitions disallow `Edit` and `NotebookEdit` and prompt the model not to write elsewhere, but a
+Bash redirect is not intercepted. Since 0.2.1 no `--disallowedTools` list or agent definition names `MultiEdit`: Claude Code
+has no such tool and warns "Deny rule MultiEdit matches no tool" in every tab; the hook matcher keeps it (a matcher on a
+missing tool is silent).
 
 **Plan approval.** When a parent receives `planner` + `approved`, it writes a marker (`plan-approvals/<sid>.json`, TTL 30 min).
 `pre-exit-plan` consumes it once and answers `allow` with `updatedInput`, so ExitPlanMode skips the dialog.
@@ -545,3 +558,67 @@ an interactive agent dies, on `close`, and at session end. Every orchestrator sp
 **Agent definitions** live in `agents/*.md`, one per orchestrator kind, launched with `--agent herdr-agents:<name> --kind <kind>`.
 
 **Compat.** agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind` (`verifier`, `vault`); older versions run as `legacy`.
+
+## 14. 0.2.1 fixes
+
+**`worker` without `--kind` keeps 0.1.2 tools.** A role launched without `--kind` that infers to `worker` (any role that is not
+read-only, vault, verifier, orchestrator or `--delegate`; e.g. `herdr-agent run claude`) gets no `--disallowedTools`, exactly
+as in 0.1.2. Only an explicit `--kind worker` disables `Edit`, `Write` and `NotebookEdit` (escape: `HERDR_AGENTS_POLICY=legacy`).
+The kind itself (allow-list, `HERDR_AGENT_KIND=worker`, depth rules) is unchanged. The orchestrator skill starts its ordinary
+sub-agents with `--kind worker`, so in the orchestrator flow code still changes only through the Implementer.
+
+**Session-scoped `list` and `gc`.** `spawn` records `herdr_socket` (realpath of `HERDR_SOCKET_PATH`, else the `default`
+session's `socket_path` from `herdr session list --json`, else empty) and `root_session_id` in meta. `herdr.on_socket(path)`
+runs the herdr calls of the current thread against another session (`HERDR_SOCKET_PATH` in the child env); `sessions.py` holds
+the helpers. Only `server_not_running` from that socket means "the session is gone"; any other error keeps the agent.
+- `gc`: agents of the current session (and old metas without `herdr_socket`) as before; an agent of another session is kept
+  while that session runs (`keep <id> (herdr session <socket> is running)`) and treated as "tab gone" (still subject to
+  `--older-than`) once its server is not running. An old meta gone from the current session is removed only when no other
+  running session knows the agent; a failed query keeps it. `--close-idle` never touches another session.
+- Orphan sweep (`gc --orphans`, every orchestrator spawn): only agents of the current session.
+- `list`: the current session (old metas only while alive in it); `list --all` shows every meta with a `session` column and
+  its live state queried in its own session (`stopped` when that server is not running).
+With the current socket unknown, every agent counts as current (0.2.0 behaviour).
+
+**Durable done record (schema 1).** `herdr-agent done` writes the same JSON object, atomically with mode 0644, to:
+1. `<HERDR_AGENT_DIR>/done.json` (read by `wait`; removed when the parent closes the agent),
+2. `<artifacts_dir>/done/<agent_id>.json` when the agent has an artifacts dir, i.e.
+   `<git toplevel|cwd>/.agent-session/<root_session_id>/<task-slug>/done/<agent_id>.json`; it lives as long as the artifacts
+   (`gc --artifacts` removes it with the session dir),
+3. `<state_dir>/done/<root_session_id>/<agent_id>.json`, `state_dir` = `$HERDR_AGENTS_STATE_DIR` or
+   `${XDG_STATE_HOME:-~/.local/state}/herdr-agents`: a discovery index by root session; `gc --artifacts` prunes session dirs
+   older than `--older-than` (except the current root session).
+
+Writes 2 and 3 are best-effort (logged on failure); `done` succeeds once `done.json` is written. Agent ids and root session ids
+that are not path-safe (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`) skip the durable copies. Readers must ignore unknown keys.
+
+```json
+{
+  "schema": 1,
+  "agent_id": "planner-1a2b3c",
+  "kind": "planner",
+  "role": "planner",
+  "agent": "herdr-agents:planner-orchestrator",
+  "status": "approved",
+  "result_file": "/abs/repo/.agent-session/<root>/<slug>/plan.md",
+  "paths": {"plan": "/abs/.../plan.md", "mockups": "/abs/.../mockups"},
+  "at_ns": 1764370000000000000,
+  "session_id": "<agent's Claude session id>",
+  "parent_session_id": "<spawning session id>",
+  "root_session_id": "<depth-0 session id>",
+  "parent_agent_id": null,
+  "depth": 1,
+  "cwd": "/abs/repo",
+  "artifacts_dir": "/abs/repo/.agent-session/<root>/<slug>",
+  "model": "opus",
+  "effort": "high",
+  "herdr_socket": "/Users/<u>/.config/herdr/herdr.sock"
+}
+```
+
+`status` is the done status (meta's own status is still `working` at that moment). Empty values are `null`.
+
+**Plan approval and the permission mode.** Claude Code restores the mode the session had right before plan mode, so a user who
+cycled auto → default → accept edits → plan comes back in accept edits. 0.2.1 does not restore an earlier mode; the
+plan-approved result (a `hint` line on stderr, a `hint` key with `--json`) and the orchestrator skill tell main to suggest
+shift+tab when the user's earlier mode was lost.

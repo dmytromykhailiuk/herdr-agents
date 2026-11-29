@@ -49,7 +49,7 @@ orchestrators and their descendants, `HERDR_ARTIFACTS_DIR` (the task's artifacts
 
 | role | what it is |
 |---|---|
-| `explore` | read-only research: Edit, Write, NotebookEdit, MultiEdit, Agent, Task, EnterPlanMode and ExitPlanMode are disabled; it reports findings with paths and lines |
+| `explore` | read-only research: Edit, Write, NotebookEdit, Agent, Task, EnterPlanMode and ExitPlanMode are disabled; it reports findings with paths and lines |
 | `plan` | read-only like `explore`, and returns a step-by-step plan with critical files, trade-offs and risks, respecting the project's guardrails (needed ADR or convention changes are flagged as proposals) |
 
 - `--read-only` applies the same read-only preset to any role.
@@ -67,7 +67,7 @@ Every agent has a kind. Who may launch whom is decided by the kind graph, not by
 | `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify` | specialized orchestrators: interactive, never edit project files, write only inside `HERDR_ARTIFACTS_DIR` (a hook enforces it) |
 | `readonly` | read-only research (the `explore`/`plan` roles, `--read-only`) |
 | `writer` | edits project files; only the Implementer launches writers; writers delegate to nobody |
-| `worker` | an ordinary agent (commands, lookups): Edit, Write, NotebookEdit and MultiEdit are disabled |
+| `worker` | an ordinary agent (commands, lookups); with an explicit `--kind worker`, Edit, Write and NotebookEdit are disabled; without `--kind` it keeps them, as in 0.1.2 |
 | `verifier` | verification agents (roles `verify-*`) |
 | `legacy` | an agent started with `--delegate` and no kind (the 0.1 behavior) |
 
@@ -88,8 +88,8 @@ Knowledge-base keeper agents get their own leaf kind automatically from their ro
   `readonly`, `verify-*` → `verifier`), else `--delegate` → `legacy`, else `worker`.
 - A launch outside the table is refused with exit 2 and a message that names the allowed kinds (for example
   "planner may not launch planner (allowed: …)"). `HERDR_*` keys in `--env` are refused, so a kind cannot be forged.
-- `HERDR_AGENTS_POLICY=legacy` in the caller's environment gives `worker` agents their edit tools back (emergency
-  escape).
+- `HERDR_AGENTS_POLICY=legacy` in the caller's environment gives `--kind worker` agents their edit tools back
+  (emergency escape).
 
 ## Interactive agents
 
@@ -196,11 +196,13 @@ picking up the previous turn's answer.
 
 ## Other commands
 
-`$HA list` (all agents plus live state), `$HA status <id>`, `$HA result <id>`,
+`$HA list [--all]` (agents of this Herdr session plus live state; `--all` adds the agents of other Herdr sessions with a
+`session` column), `$HA status <id>`, `$HA result <id>`,
 `$HA screen <id>`, `$HA gc [--older-than H] [--dry-run]` (removes directories of
-agents whose tabs are gone; never closes live tabs unless `--close-idle` is passed; `--orphans` closes live agents
-whose parent agent is gone; `--artifacts` removes session directories
-(`.agent-session/<root session id>/`, with all their task directories) older than `--older-than` hours),
+agents whose tabs are gone; an agent of another Herdr session is kept while that session runs; never closes live tabs
+unless `--close-idle` is passed (this session only); `--orphans` closes live agents of this session whose parent agent is
+gone; `--artifacts` removes session directories
+(`.agent-session/<root session id>/`, with all their task directories) and done records older than `--older-than` hours),
 `$HA path` (the CLI's absolute path), `$HA version [--json]` (`integration` 3 or later has kinds, interactive agents
 and artifacts).
 `$HA close <id>` also closes the agent's descendants, deepest first.

@@ -134,6 +134,16 @@ class InferKindTest(unittest.TestCase):
         self.assertEqual(policy.infer_kind("general"), "worker")
         self.assertEqual(policy.infer_kind(agent="code-reviewer"), "worker")
 
+    def test_worker_without_kind_keeps_edit_tools(self):
+        from herdragent import roles
+        kind = policy.infer_kind("claude")
+        self.assertEqual(kind, "worker")
+        self.assertEqual(roles.disallowed_for("claude", kind=kind, env={}, kind_inferred=True), ())
+        self.assertEqual(roles.disallowed_for("claude", kind=policy.infer_kind("claude", explicit_kind="worker"),
+                                              env={}), roles.WORKER_DISALLOWED)
+        self.assertEqual(roles.disallowed_for("claude", kind=policy.infer_kind("claude", read_only=True), env={},
+                                              kind_inferred=True), roles.READONLY_DISALLOWED)
+
 
 class EnvTest(unittest.TestCase):
     def test_parent_kind(self):

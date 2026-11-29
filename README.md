@@ -98,9 +98,9 @@ background Bash call per agent.
 | `send <id> --prompt … [--wait] [--close]` | follow-up prompt to a live agent (refused while it is working) |
 | `keys <id> <keys…>` | answer a dialog (`enter`, `down enter`, `esc`, `1`) and wait until unblocked |
 | `result <id>` / `screen <id> [--lines N]` / `status <id>` | latest result / terminal snapshot / meta and live state as JSON |
-| `list [--json]` | all known agents with live state |
+| `list [--json] [--all]` | agents of the current Herdr session with live state; `--all` adds other sessions' agents |
 | `close <id> [--keep-files] [--force]` | close the tab and remove the files |
-| `gc [--older-than H] [--close-idle] [--dry-run]` | remove directories of agents whose tabs are gone |
+| `gc [--older-than H] [--close-idle] [--dry-run]` | remove directories of agents whose tabs are gone; agents of another running Herdr session are kept |
 | `path`, `version [--json]` | the CLI's absolute path; version and integration number (currently 2) |
 | `setup`, `doctor`, `hook …`, `herdr …` | installation, diagnostics, hook and Herdr-plugin entry points |
 
@@ -111,7 +111,7 @@ Options of `run`/`spawn`:
 | `<role>` | Free label, becomes the id `<role>-<6 hex>` (Herdr agent name, tab label, directory `$TMPDIR/herdr-agents/<id>/`). `explore` and `plan` are read-only roles. Defaults to `--agent NAME`. |
 | `--prompt TEXT` / `--prompt -` / `--prompt-file PATH` | The task. The agent sees nothing else from your conversation. |
 | `--model M`, `--effort low\|medium\|high\|xhigh\|max` | Model alias/id and reasoning effort (default `medium`). |
-| `--read-only` | Read-only preset for any role: Edit, Write, NotebookEdit, MultiEdit, Agent, Task, EnterPlanMode and ExitPlanMode are disabled. |
+| `--read-only` | Read-only preset for any role: Edit, Write, NotebookEdit, Agent, Task, EnterPlanMode and ExitPlanMode are disabled. |
 | `--agent NAME` | Start the agent as the Claude Code custom agent `NAME` (`claude --agent NAME`). |
 | `--delegate` | Let the agent spawn its own read-only sub-agents, one level deeper. |
 | `--permission-mode M` | Default `auto`; `''` keeps Claude's own default. A `--permission-mode` after `--` wins. |
@@ -218,8 +218,10 @@ Inside Herdr, main routes work to seven orchestrator agents (`triage`, `research
 with `herdr-agent done --status <s> --result-file <f>`, keep their files in `.agent-session/<session>/<task>/`
 (`--task SLUG`, `herdr-agent artifacts`) and may write only there: the write guard does not cover writes through Bash. Focus follows
 the active agent (`--focus auto|always|never`); `gc --orphans` and `gc --artifacts` clean up. Needs `version --json` integration 3;
-agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind`. `HERDR_AGENTS_POLICY=legacy` restores the old worker tools. Details:
-`docs/DESIGN.md` section 13, `docs/TASKS-FORMAT.md`.
+agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind`. A role launched without `--kind` keeps its 0.1.2 tools; only
+`--kind worker` disables editing, and `HERDR_AGENTS_POLICY=legacy` lifts that too. `herdr-agent done` also leaves a durable
+done record (schema 1) in the task's artifacts dir and in the state dir's `done/<root session>/` index. Details:
+`docs/DESIGN.md` sections 13 and 14, `docs/TASKS-FORMAT.md`.
 
 ## Configuration
 
@@ -230,7 +232,7 @@ agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind`. `HERDR_AGENTS_
 | `HERDR_AGENTS_REDIRECT` | on | `off` stops denying the Agent tool inside Herdr. |
 | `HERDR_AGENTS_PASSTHROUGH` | `claude-code-guide,statusline-setup` | Comma-separated Agent `subagent_type`s that are not redirected. |
 | `HERDR_AGENTS_AUTO_ALLOW` | on | `off` stops the pre-bash hook from auto-allowing `herdr-agent` commands. |
-| `HERDR_AGENTS_POLICY` | enforced | `legacy` restores the pre-0.2.0 worker tools. |
+| `HERDR_AGENTS_POLICY` | enforced | `legacy` gives `--kind worker` agents their edit tools back. |
 | `HERDR_AGENTS_RECORD` | on | `off` stops recording main sessions for restore. |
 | `HERDR_AGENTS_RESTORE` | on | `off` disables the restore startup hook. |
 | `HERDR_AGENTS_RESTORE_GRACE_S` | `600` | How long restore waits for native relaunches. |

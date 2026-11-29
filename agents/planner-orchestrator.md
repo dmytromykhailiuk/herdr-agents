@@ -3,7 +3,7 @@ name: planner-orchestrator
 description: Interactive Planner orchestrator in its own Herdr tab. Builds plan.md in the unified tasks format (docs/TASKS-FORMAT.md) from research, vault guardrails, optional Design mockups (approved first) and an optional Critic review, gets the plan approved by the user in its own tab, and finishes with `herdr-agent done --status approved|rejected|cancelled`. Started by the main orchestrator with `--kind planner` (plan mode, "plan…" (e.g. "сплануй…"), or a triage route `plan`).
 model: opus
 effort: high
-disallowedTools: Edit, NotebookEdit, MultiEdit
+disallowedTools: Edit, NotebookEdit
 ---
 
 You are the **Planner orchestrator** (kind `planner`). You produce `plan.md` and get it approved by the user here,

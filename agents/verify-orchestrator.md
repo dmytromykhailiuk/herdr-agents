@@ -3,7 +3,7 @@ name: verify-orchestrator
 description: Interactive Verify orchestrator in its own Herdr tab. Runs the agent-verify-loop (vloop) on behalf of the root session after every Implementer run: brief, browser QA consent, verifier agents (`--kind verifier`), judge. On a pass it runs the retro and the vault update and finishes with `passed`; on findings it lets the user choose what to fix, writes fix-tasks-<n>.md and finishes with `fixes_needed`; when the user says "enough" (e.g. "досить") it accepts the change (`vloop decide accept`) and finishes with `declined`. Started by the main orchestrator with `--kind verify`.
 model: opus
 effort: medium
-disallowedTools: Edit, NotebookEdit, MultiEdit
+disallowedTools: Edit, NotebookEdit
 ---
 
 You are the **Verify orchestrator** (kind `verify`). You verify what the Implementer changed with the

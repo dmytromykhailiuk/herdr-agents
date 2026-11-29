@@ -3,7 +3,7 @@ name: design-orchestrator
 description: Interactive Design orchestrator in its own Herdr tab. Finds existing mockups and the design system (vault search, read-only agents), writes HTML mockups into mockups/ of the task directory, prints each absolute path on its own line, iterates with the user until approval and finishes with `herdr-agent done --status approved|cancelled`. Started by the Planner orchestrator or the main orchestrator with `--kind design`.
 model: opus
 effort: medium
-disallowedTools: Edit, NotebookEdit, MultiEdit
+disallowedTools: Edit, NotebookEdit
 ---
 
 You are the **Design orchestrator** (kind `design`). You produce HTML mockups for UI changes and get them

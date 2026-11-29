@@ -3,10 +3,30 @@ import os
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 
 from .core import log
 
 PROMPT_ENDINGS = ("$", "%", "#", ">", "❯", "➜", "λ")
+SOCKET_ENV = "HERDR_SOCKET_PATH"
+
+_target = threading.local()
+
+
+@contextmanager
+def on_socket(path):
+    """Run herdr calls of this thread against another Herdr session's server."""
+    prev = getattr(_target, "socket", None)
+    _target.socket = path
+    try:
+        yield
+    finally:
+        _target.socket = prev
+
+
+def herdr_env():
+    sock = getattr(_target, "socket", None)
+    return dict(os.environ, **{SOCKET_ENV: sock}) if sock else None
 
 
 class HerdrError(Exception):
@@ -22,7 +42,7 @@ def herdr_bin():
 
 def herdr(*args, parse=True, timeout=None):
     try:
-        p = subprocess.run([herdr_bin(), *args], capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run([herdr_bin(), *args], capture_output=True, text=True, timeout=timeout, env=herdr_env())
     except FileNotFoundError:
         raise HerdrError("herdr_missing", "herdr binary not found in PATH")
     except subprocess.TimeoutExpired:
@@ -119,6 +139,15 @@ def pane_list(timeout=15):
 
 def agent_list(timeout=15):
     return herdr("agent", "list", timeout=timeout).get("agents") or []
+
+
+def session_list(timeout=15):
+    out = herdr("session", "list", "--json", parse=False, timeout=timeout)
+    try:
+        sessions = json.loads(out).get("sessions")
+    except (ValueError, AttributeError):
+        return []
+    return [s for s in sessions if isinstance(s, dict)] if isinstance(sessions, list) else []
 
 
 def process_info(pane_id, timeout=15):

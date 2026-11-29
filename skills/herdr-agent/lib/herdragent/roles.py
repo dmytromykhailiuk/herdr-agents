@@ -4,9 +4,9 @@ import shlex
 from . import core, policy
 
 READ_ONLY_ROLES = ("explore", "plan")
-READONLY_DISALLOWED = ("Edit", "Write", "NotebookEdit", "MultiEdit", "Agent", "Task", "EnterPlanMode", "ExitPlanMode")
-WORKER_DISALLOWED = ("Edit", "Write", "NotebookEdit", "MultiEdit")
-ORCHESTRATOR_DISALLOWED = ("Edit", "NotebookEdit", "MultiEdit")
+READONLY_DISALLOWED = ("Edit", "Write", "NotebookEdit", "Agent", "Task", "EnterPlanMode", "ExitPlanMode")
+WORKER_DISALLOWED = ("Edit", "Write", "NotebookEdit")
+ORCHESTRATOR_DISALLOWED = ("Edit", "NotebookEdit")
 DISALLOWED_FLAGS = ("--disallowedTools", "--disallowed-tools")
 
 SYSTEM_PROMPT = (
@@ -130,10 +130,10 @@ def system_prompt(role, read_only=False, delegate=False, cli_path=None, kind=Non
     return " ".join(parts)
 
 
-def disallowed_for(role, read_only=False, kind=None, env=None):
+def disallowed_for(role, read_only=False, kind=None, env=None, kind_inferred=False):
     if is_read_only(role, read_only, kind):
         return READONLY_DISALLOWED
-    if kind == policy.WORKER and not policy.legacy_policy(env):
+    if kind == policy.WORKER and not kind_inferred and not policy.legacy_policy(env):
         return WORKER_DISALLOWED
     if policy.is_orchestrator(kind):
         return ORCHESTRATOR_DISALLOWED
@@ -196,7 +196,7 @@ def has_permission_override(user_args):
 def build_claude_args(*, settings_path, session_id, name, role, model=None, effort=None,
                       permission_mode="auto", read_only=False, agent=None, delegate=False,
                       no_system_prompt=False, user_args=(), cli_path=None, kind=None, interactive=False,
-                      env=None):
+                      env=None, kind_inferred=False):
     user_args = list(user_args)
     args = ["--settings", settings_path, "--session-id", session_id, "--name", name]
     if agent:
@@ -207,7 +207,7 @@ def build_claude_args(*, settings_path, session_id, name, role, model=None, effo
         args += ["--effort", effort]
     if permission_mode and not has_permission_override(user_args):
         args += ["--permission-mode", permission_mode]
-    base = disallowed_for(role, read_only, kind, env)
+    base = disallowed_for(role, read_only, kind, env, kind_inferred)
     if base:
         user_args, disallowed = merge_disallowed(base, user_args)
         args += ["--disallowedTools", ",".join(disallowed)]

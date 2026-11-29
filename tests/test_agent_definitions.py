@@ -43,7 +43,8 @@ class AgentDefinitionsTest(unittest.TestCase):
                 self.assertIn(fields.get("model"), ("haiku", "sonnet", "opus"))
                 self.assertIn(fields.get("effort"), ("low", "medium", "high"))
                 disallowed = {t.strip() for t in fields.get("disallowedTools", "").split(",")}
-                self.assertTrue({"Edit", "NotebookEdit", "MultiEdit"} <= disallowed)
+                self.assertTrue({"Edit", "NotebookEdit"} <= disallowed)
+                self.assertNotIn("MultiEdit", disallowed)
                 self.assertNotIn("Write", disallowed)
                 self.assertIn(f"(kind `{kind}`)", body)
                 self.assertIn('"$HERDR_AGENT" done --status', body)

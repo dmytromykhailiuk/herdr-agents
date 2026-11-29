@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1 - 2026-11-29
+
+Integration stays 3.
+
+- Fixed: the SessionStart context was 15.6 KB, over Claude Code's 10,000-character cap, so the model saw only a 2,000-character preview without Routing or Plan mode. The orchestrator skill now has a compact core (routing, plan mode, starting agents, rules) followed by a `## Reference` section; only the core and a short Herdr section are injected (under 8,000 characters, Routing and Plan mode end before character 2,000), with the skill's absolute path for reading the Reference on demand. Oversized text is cut at a section boundary with a `Full rules: <path>` line.
+- Fixed: a role launched without `--kind` (for example `herdr-agent run claude` from main) inferred kind `worker` and lost Edit/Write. It keeps its tools again, as in 0.1.2; only an explicit `--kind worker` disables them. The orchestrator skill starts ordinary sub-agents with `--kind worker`.
+- Fixed: `gc` and `list` no longer treat agents of another Herdr session as gone. `spawn` records the Herdr socket (`herdr_socket`) and `root_session_id` in meta; `gc` keeps agents of a running foreign session and removes them only once that server is not running (`server_not_running`); old metas are removed only when no running session knows them; `--close-idle` and the orphan sweep touch only the current session. `list` shows the current session; `list --all` shows every session with a `session` column.
+- Fixed: `done.json` was removed with the agent directory before tools such as agent-report could read it. `herdr-agent done` now also writes a durable done record (schema 1, same JSON as `done.json`) to `<artifacts_dir>/done/<agent_id>.json` and `<state_dir>/done/<root_session_id>/<agent_id>.json`; `gc --artifacts` prunes old index directories. Contract in `docs/DESIGN.md` section 14.
+- The plan-approved result and the orchestrator skill tell main to suggest shift+tab when leaving plan mode did not bring back the user's earlier permission mode (for example auto).
+- `MultiEdit` is no longer in any `--disallowedTools` list or agent definition: Claude Code has no such tool and warned "Deny rule MultiEdit matches no tool" in every orchestrator tab.
+
 ## 0.2.0 - 2026-11-28
 
 Integration 3. Compat: agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind`; older versions keep working through the legacy kind.

@@ -2,6 +2,7 @@ import json
 import os
 import time
 import unittest
+from pathlib import Path
 
 from _t1base import VALID_PLAN, T1TestCase
 
@@ -26,7 +27,7 @@ class InteractiveSpawnTest(T1TestCase):
         args = start[start.index("--") + 1:]
         prompt = args[args.index("--append-system-prompt") + 1]
         self.assertIn("done --status", prompt)
-        self.assertEqual(args[args.index("--disallowedTools") + 1], "Edit,NotebookEdit,MultiEdit")
+        self.assertEqual(args[args.index("--disallowedTools") + 1], "Edit,NotebookEdit")
 
     def test_descendants_inherit_artifacts_and_parent_id(self):
         aid = self.spawn("planner", "--kind", "planner")
@@ -214,8 +215,98 @@ class DoneCommandTest(T1TestCase):
         report = self.write_file("r.md")
         self.assertEqual(self.done(aid, "done", report).returncode, 0)
         doc = json.loads((self.agent_root / aid / "done.json").read_text(encoding="utf-8"))
-        self.assertEqual(set(doc), {"status", "result_file", "paths", "at_ns", "session_id"})
+        self.assertEqual(set(doc), set(DONE_RECORD_KEYS))
         self.assertEqual(doc["session_id"], self.meta(aid)["session_id"])
+
+
+DONE_RECORD_KEYS = ("schema", "agent_id", "kind", "role", "agent", "status", "result_file", "paths", "at_ns",
+                    "session_id", "parent_session_id", "root_session_id", "parent_agent_id", "depth", "cwd",
+                    "artifacts_dir", "model", "effort", "herdr_socket")
+
+
+class DurableDoneRecordTest(T1TestCase):
+    def records(self, aid, meta):
+        return [self.agent_root / aid / "done.json",
+                Path(meta["artifacts_dir"]) / "done" / f"{aid}.json",
+                self.state_dir / "done" / "sess-root" / f"{aid}.json"]
+
+    def test_three_identical_records_with_schema(self):
+        aid = self.spawn("planner", "--kind", "planner", "--agent", "herdr-agents:planner-orchestrator",
+                         "--model", "opus", "--effort", "high", "--task", "calc")
+        meta = self.meta(aid)
+        plan = self.write_file("plan.md", VALID_PLAN)
+        self.assertEqual(self.done(aid, "approved", plan, f"plan={plan}").returncode, 0)
+        paths = self.records(aid, meta)
+        docs = [json.loads(p.read_text(encoding="utf-8")) for p in paths]
+        self.assertEqual(docs[0], docs[1])
+        self.assertEqual(docs[0], docs[2])
+        doc = docs[0]
+        self.assertEqual(set(doc), set(DONE_RECORD_KEYS))
+        self.assertEqual(doc["schema"], 1)
+        self.assertEqual((doc["agent_id"], doc["kind"], doc["role"], doc["agent"]),
+                         (aid, "planner", "planner", "herdr-agents:planner-orchestrator"))
+        self.assertEqual((doc["status"], doc["result_file"], doc["paths"]), ("approved", plan, {"plan": plan}))
+        self.assertEqual((doc["session_id"], doc["parent_session_id"], doc["root_session_id"]),
+                         (meta["session_id"], "sess-root", "sess-root"))
+        self.assertEqual((doc["parent_agent_id"], doc["depth"], doc["cwd"], doc["artifacts_dir"]),
+                         (None, 1, meta["cwd"], meta["artifacts_dir"]))
+        self.assertEqual((doc["model"], doc["effort"]), ("opus", "high"))
+        self.assertIsInstance(doc["at_ns"], int)
+        for p in paths:
+            self.assertEqual(oct(p.stat().st_mode & 0o777), "0o644")
+
+    def test_records_survive_close(self):
+        aid = self.spawn("research", "--kind", "research")
+        meta = self.meta(aid)
+        self.assertEqual(self.done(aid, "done", self.write_file("r.md")).returncode, 0)
+        r = self.run_cli("wait", aid, "--close", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        first, *durable = self.records(aid, meta)
+        self.assertFalse(first.exists())
+        for p in durable:
+            self.assertEqual(json.loads(p.read_text(encoding="utf-8"))["status"], "done")
+
+    def test_child_record_names_its_parent(self):
+        planner = self.spawn("planner", "--kind", "planner")
+        child = self.spawn("research", "--kind", "research", env=self.agent_env(planner))
+        self.assertEqual(self.done(child, "done", self.write_file("c.md")).returncode, 0)
+        doc = json.loads((self.state_dir / "done" / "sess-root" / f"{child}.json").read_text(encoding="utf-8"))
+        self.assertEqual((doc["parent_agent_id"], doc["depth"], doc["root_session_id"]), (planner, 2, "sess-root"))
+        self.assertEqual(doc["parent_session_id"], self.meta(planner)["session_id"])
+
+    def test_no_artifacts_dir_writes_only_state_index(self):
+        aid = self.spawn("worker", "--interactive")
+        meta = self.meta(aid)
+        meta["artifacts_dir"] = None
+        (self.agent_root / aid / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        self.assertEqual(self.done(aid, "done", self.write_file("w.md")).returncode, 0)
+        self.assertTrue((self.agent_root / aid / "done.json").exists())
+        self.assertTrue((self.state_dir / "done" / "sess-root" / f"{aid}.json").exists())
+        self.assertFalse(list(self.root.glob(".agent-session/**/done")))
+
+    def test_unwritable_durable_target_does_not_fail_done(self):
+        aid = self.spawn("research", "--kind", "research")
+        (self.state_dir / "done").write_text("not a dir", encoding="utf-8")
+        r = self.done(aid, "done", self.write_file("r.md"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("not written", r.stderr)
+        self.assertTrue((self.agent_root / aid / "done.json").exists())
+        self.assertTrue((Path(self.meta(aid)["artifacts_dir"]) / "done" / f"{aid}.json").exists())
+
+    def test_gc_artifacts_prunes_old_index_dirs(self):
+        old, cur = self.state_dir / "done" / "sess-old", self.state_dir / "done" / "sess-root"
+        for d in (old, cur):
+            d.mkdir(parents=True)
+            (d / "a.json").write_text("{}", encoding="utf-8")
+            past = time.time() - 48 * 3600
+            os.utime(d, (past, past))
+        r = self.run_cli("gc", "--artifacts", "--dry-run", env=self.henv)
+        self.assertIn(f"remove done records {old}", r.stdout)
+        self.assertTrue(old.exists())
+        r = self.run_cli("gc", "--artifacts", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(old.exists())
+        self.assertTrue(cur.exists())
 
 
 class PlanApprovalMarkerTest(T1TestCase):
@@ -227,12 +318,17 @@ class PlanApprovalMarkerTest(T1TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         marker = self.state_dir / "plan-approvals" / "sess-root.json"
         self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["plan_path"], plan)
+        self.assertIn(f"The plan was approved in the planner's tab: {plan}", r.stderr)
+        self.assertIn("shift+tab", r.stderr)
+        self.assertEqual(set(json.loads(r.stdout)), {"status", "result_file", "paths"})
 
     def test_rejected_writes_no_marker(self):
         aid = self.spawn("planner", "--kind", "planner")
         self.assertEqual(self.done(aid, "rejected", self.write_file("r.md")).returncode, 0)
-        self.assertEqual(self.run_cli("wait", aid, "--close", env=self.henv).returncode, 0)
+        r = self.run_cli("wait", aid, "--close", env=self.henv)
+        self.assertEqual(r.returncode, 0)
         self.assertFalse((self.state_dir / "plan-approvals").exists())
+        self.assertNotIn("shift+tab", r.stderr)
 
 
 class ArtifactsCommandTest(T1TestCase):

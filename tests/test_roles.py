@@ -7,9 +7,9 @@ sys.path.insert(0, str(LIB))
 
 from herdragent import roles  # noqa: E402
 
-RO = "Edit,Write,NotebookEdit,MultiEdit,Agent,Task,EnterPlanMode,ExitPlanMode"
-WORKER_RO = "Edit,Write,NotebookEdit,MultiEdit"
-ORCH_RO = "Edit,NotebookEdit,MultiEdit"
+RO = "Edit,Write,NotebookEdit,Agent,Task,EnterPlanMode,ExitPlanMode"
+WORKER_RO = "Edit,Write,NotebookEdit"
+ORCH_RO = "Edit,NotebookEdit"
 
 
 def build(role="worker", **kw):
@@ -116,6 +116,17 @@ class KindRolesTest(unittest.TestCase):
         args = build("general", kind="worker", env={})
         self.assertEqual(flag_values(args, "--disallowedTools"), [WORKER_RO])
         self.assertEqual(self.prompt(args), roles.SYSTEM_PROMPT)
+
+    def test_inferred_worker_keeps_edit_tools(self):
+        args = build("general", kind="worker", env={}, kind_inferred=True)
+        self.assertNotIn("--disallowedTools", args)
+        self.assertEqual(roles.disallowed_for("general", kind="worker", env={}, kind_inferred=True), ())
+        self.assertEqual(roles.disallowed_for("explore", kind="readonly", env={}, kind_inferred=True),
+                         roles.READONLY_DISALLOWED)
+
+    def test_no_multiedit_in_presets(self):
+        for preset in (roles.READONLY_DISALLOWED, roles.WORKER_DISALLOWED, roles.ORCHESTRATOR_DISALLOWED):
+            self.assertNotIn("MultiEdit", preset)
 
     def test_worker_legacy_policy_escape(self):
         args = build("general", kind="worker", env={"HERDR_AGENTS_POLICY": "legacy"})

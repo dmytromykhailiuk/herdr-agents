@@ -16,6 +16,7 @@ from .herdr import (HerdrError, agent_info, herdr, pane_tab, screen, start_watch
                     wait_shell_ready)
 from .results import agent_dir, cli_ref, read_result, save_meta, transcript_path_for
 from .roles import sanitize_role
+from .sessions import current_socket
 from .trust import claude_invocation, ensure_trusted
 
 FORWARDED_ENV = ("AGENT_VAULT_DIR", "CLAUDE_VAULT_DIR")
@@ -175,7 +176,7 @@ def do_spawn(args, prompt):
     require_herdr()
     depth = core.agent_depth()
     role = resolve_role(args)
-    _parent, kind, _explicit = spawn_kinds(args, role)
+    _parent, kind, explicit = spawn_kinds(args, role)
     interactive = bool(getattr(args, "interactive", False)) or policy.default_interactive(kind)
     cwd = os.path.realpath(os.path.expanduser(args.cwd or os.getcwd()))
     if not os.path.isdir(cwd):
@@ -215,6 +216,8 @@ def do_spawn(args, prompt):
         "kind": kind, "interactive": interactive, "focus": focus,
         "parent_agent_id": os.environ.get("HERDR_AGENT_ID") or None, "parent_tab_id": ptab,
         "artifacts_dir": artifacts_dir,
+        "root_session_id": os.environ.get("HERDR_ROOT_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
+        "herdr_socket": current_socket(),
     }
     save_meta(meta)
     core.atomic_write(os.path.join(d, "prompt.md"), prompt)
@@ -225,8 +228,7 @@ def do_spawn(args, prompt):
         "HERDR_AGENT_ID": aid,
         "HERDR_AGENT_DEPTH": str(depth + 1),
         "HERDR_PARENT_SESSION_ID": os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
-        "HERDR_ROOT_SESSION_ID": os.environ.get("HERDR_ROOT_SESSION_ID")
-                                 or os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
+        "HERDR_ROOT_SESSION_ID": meta["root_session_id"],
     }
     if core.CLI_PATH:
         tab_env["HERDR_AGENT"] = core.CLI_PATH
@@ -266,7 +268,7 @@ def do_spawn(args, prompt):
         model=args.model, effort=args.effort, permission_mode=args.permission_mode,
         read_only=args.read_only, agent=args.agent, delegate=args.delegate,
         no_system_prompt=args.no_system_prompt, user_args=args.claude_args,
-        kind=kind, interactive=interactive, env=os.environ,
+        kind=kind, interactive=interactive, env=os.environ, kind_inferred=not explicit,
     )
     meta["claude_args"] = claude_args
     if not wait_shell_ready(meta["pane_id"]):

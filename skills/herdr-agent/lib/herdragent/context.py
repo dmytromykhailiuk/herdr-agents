@@ -1,16 +1,26 @@
 import os
+import re
 import shlex
 from pathlib import Path
 
 from . import core
 
 PLACEHOLDER = "{{HERDR_AGENT}}"
+SKILL_PATH_PLACEHOLDER = "{{SKILL_PATH}}"
+REFERENCE_HEADING = "## Reference"
+REFERENCE_RE = re.compile(r"(?m)^## Reference[ \t]*$")
+INLINE_LIMIT = 10_000
+CONTEXT_BUDGET = 8_000
+PREVIEW_CHARS = 2_000
+SECTION_RE = re.compile(r"(?m)^#{1,3} ")
 
 _LIB_PKG = Path(__file__).resolve().parent
 ORCHESTRATOR_SKILL = _LIB_PKG.parents[2] / "orchestrator" / "SKILL.md"
 DEFAULT_CLI = _LIB_PKG.parents[1] / "bin" / "herdr-agent"
 TASKS_FORMAT = _LIB_PKG.parents[3] / "docs" / "TASKS-FORMAT.md"
 PLAN_APPROVED_LINE = "The plan was approved in the planner's tab: <plan path>"
+MODE_HINT = ("Leaving plan mode restores the mode from just before it: if the user's earlier mode (e.g. auto) was "
+             "lost, suggest they press shift+tab.")
 
 
 def default_cli_path():
@@ -29,14 +39,24 @@ def strip_frontmatter(text):
     return text.strip()
 
 
+def skill_file(skill_path=None):
+    return Path(skill_path) if skill_path else ORCHESTRATOR_SKILL
+
+
+def core_part(body):
+    m = REFERENCE_RE.search(body)
+    return body[:m.start()].rstrip() if m else body
+
+
 def orchestrator_body(cli_path=None, skill_path=None):
-    path = Path(skill_path) if skill_path else ORCHESTRATOR_SKILL
+    path = skill_file(skill_path)
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         return ""
-    body = strip_frontmatter(text)
-    return body.replace(PLACEHOLDER, shell_cli(cli_path or default_cli_path()))
+    body = core_part(strip_frontmatter(text))
+    return (body.replace(PLACEHOLDER, shell_cli(cli_path or default_cli_path()))
+            .replace(SKILL_PATH_PLACEHOLDER, str(path.resolve())))
 
 
 def planner_lines(cli):
@@ -44,7 +64,8 @@ def planner_lines(cli):
         f"- With the orchestrator on, plan mode goes to the Planner: `{cli} run planner "
         "--agent herdr-agents:planner-orchestrator --kind planner --task <slug> --model opus --effort high --prompt-file <file>` (run_in_background: true, "
         "--timeout 0). The plan is discussed and approved in the Planner's tab; you never read it. When it returns "
-        f"`approved`, call ExitPlanMode with the one line \"{PLAN_APPROVED_LINE}\"; no second approval is asked.",
+        f"`approved`, call ExitPlanMode with the one line \"{PLAN_APPROVED_LINE}\"; no second approval is asked. "
+        f"{MODE_HINT}",
         "- Otherwise (CLAUDE_ORCHESTRATOR=off, or a quick read-only look before routing):",
     ]
 
@@ -82,18 +103,43 @@ def herdr_section(cli_path=None, planner=True):
     ])
 
 
+def herdr_brief(cli_path=None):
+    cli = shell_cli(cli_path or default_cli_path())
+    return "\n".join([
+        "# Herdr sub-agents",
+        "",
+        f"herdr-agent CLI: `{cli}` (also `$HERDR_AGENT` in Bash; usage in the `herdr-agent` skill). Inside Herdr "
+        "every sub-agent runs through it; the built-in Agent tool is blocked by a hook.",
+        "- Before the first agent in a folder Claude Code has never opened, ask the user to run `claude` there once "
+        "and accept the folder-trust dialog.",
+    ])
+
+
+def fit_budget(text, skill_path=None, budget=CONTEXT_BUDGET):
+    if len(text) <= budget:
+        return text
+    tail = f"\n\nFull rules: {skill_file(skill_path).resolve()}"
+    limit = budget - len(tail)
+    cut = 0
+    for m in SECTION_RE.finditer(text):
+        if m.start() > limit:
+            break
+        cut = m.start()
+    head = text[:cut].rstrip() if cut else text[:limit].rstrip()
+    return head + tail
+
+
 def build_context(env=None, cli_path=None, skill_path=None):
     env = env if env is not None else os.environ
     cli_path = cli_path or default_cli_path()
     parts = []
     orchestrator = not core.env_off("CLAUDE_ORCHESTRATOR", env=env)
-    if orchestrator:
-        body = orchestrator_body(cli_path, skill_path)
-        if body:
-            parts.append(body)
+    body = orchestrator_body(cli_path, skill_path) if orchestrator else ""
+    if body:
+        parts.append(body)
     if core.in_herdr(env):
-        parts.append(herdr_section(cli_path, planner=orchestrator))
-    return "\n\n".join(parts)
+        parts.append(herdr_brief(cli_path) if body else herdr_section(cli_path, planner=orchestrator))
+    return fit_budget("\n\n".join(parts), skill_path)
 
 
 def child_lines(kind, cli):
