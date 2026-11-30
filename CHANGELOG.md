@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2 - 2026-11-30
+
+Integration stays 3.
+
+- Fixed: on oh-my-zsh robbyrussell (`➜  dir git:(branch) ✗`) the shell prompt was not recognised and every spawn waited 30 s ("shell prompt not detected after 30s; starting anyway"). `looks_like_prompt` (used by `wait_shell_ready` and the restore `classify`) now also accepts lines starting with `➜`, `❯` or `λ` and `git:(` lines ending with `)` or `✗`. New env `HERDR_AGENT_PROMPT_RE`: an extra regex (`re.search` on the stripped line) for other prompt themes; an invalid regex is logged once and ignored.
+- The orchestrator skill states that every `$HERDR_AGENT ...` Bash call is one command (one line or `\` continuations) with absolute literal paths, no `VAR=...` lines and no shell variables other than `$HERDR_AGENT`; otherwise the call is not auto-allowed and Claude Code asks the user.
+- Docs: auto-trust entries for deleted folders stay in `~/.claude.json` and are harmless (no change to the trust code).
+
 ## 0.2.1 - 2026-11-29
 
 Integration stays 3.

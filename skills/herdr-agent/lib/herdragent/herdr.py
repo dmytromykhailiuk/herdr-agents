@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -8,7 +9,35 @@ from contextlib import contextmanager
 from .core import log
 
 PROMPT_ENDINGS = ("$", "%", "#", ">", "❯", "➜", "λ")
+PROMPT_STARTS = ("➜", "❯", "λ")
+PROMPT_RE_ENV = "HERDR_AGENT_PROMPT_RE"
 SOCKET_ENV = "HERDR_SOCKET_PATH"
+
+_bad_prompt_re = set()
+
+
+def _custom_prompt_re():
+    raw = os.environ.get(PROMPT_RE_ENV)
+    if not raw or raw in _bad_prompt_re:
+        return None
+    try:
+        return re.compile(raw)
+    except re.error as e:
+        _bad_prompt_re.add(raw)
+        log(f"ignoring invalid {PROMPT_RE_ENV}: {e}")
+        return None
+
+
+def looks_like_prompt(line):
+    text = (line or "").strip()
+    if not text:
+        return False
+    if text.endswith(PROMPT_ENDINGS) or text.startswith(PROMPT_STARTS):
+        return True
+    if "git:(" in text and text.endswith((")", "✗")):
+        return True
+    rx = _custom_prompt_re()
+    return bool(rx and rx.search(text))
 
 _target = threading.local()
 
@@ -177,7 +206,7 @@ def wait_shell_ready(pane_id, timeout=30, settle=0.8):
     while time.monotonic() < deadline:
         idle, tail, snap = shell_state(pane_id)
         now = time.monotonic()
-        if idle and tail.endswith(PROMPT_ENDINGS):
+        if idle and looks_like_prompt(tail):
             if snap == last:
                 stable_since = stable_since or now
                 if now - stable_since >= settle:

@@ -377,6 +377,9 @@ command = ["python3", "startup.py"]
        where processes survive). Update agent meta.json pane/tab ids if they changed.
      - **native**: a `claude` argv with `--resume <sid>` but no marker (Herdr's plain relaunch) → relaunch.
      - **shell**: no foreground agent, pane at an idle shell prompt → relaunch.
+       Prompt detection (`looks_like_prompt` in `herdr.py`, shared with `wait_shell_ready`): a last line ending with a known prompt
+       character, starting with `➜`, `❯` or `λ`, containing `git:(` and ending with `)` or `✗` (oh-my-zsh robbyrussell), or matching
+       the optional regex `HERDR_AGENT_PROMPT_RE`.
      - **working/blocked** (agent status) or anything else → leave pending; at the deadline log "left alone".
    - relaunch(rec, pane), records spaced ≥0.5 s:
      a. `tab create --workspace <pane.workspace_id> --cwd <rec.cwd> --label <rec.label> --env K=V ... --no-focus` (env = rec.env).

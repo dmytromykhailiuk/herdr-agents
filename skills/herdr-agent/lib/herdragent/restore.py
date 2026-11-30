@@ -8,7 +8,7 @@ import time
 
 from . import core, herdrconfig, launches
 from .core import EXIT_OK, EXIT_USAGE, CliError
-from .herdr import PROMPT_ENDINGS, HerdrError, agent_list, herdr, pane_list, process_info, start_watchdog, \
+from .herdr import HerdrError, agent_list, herdr, looks_like_prompt, pane_list, process_info, start_watchdog, \
     wait_shell_ready
 
 DEFAULT_GRACE_S = 600
@@ -200,7 +200,7 @@ def classify(rec, pane, server_started=None):
     except HerdrError as e:
         return "unknown", str(e)
     lines = [ln.rstrip() for ln in screen.splitlines() if ln.strip()]
-    if lines and lines[-1].endswith(PROMPT_ENDINGS):
+    if lines and looks_like_prompt(lines[-1]):
         return ("ended" if rec.get("ended_at") else "shell"), lines[-1]
     return "busy", lines[-1] if lines else ""
 

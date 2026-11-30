@@ -145,6 +145,7 @@ It also copies the parent's `.mcp.json` approvals (`enableAllProjectMcpServers`,
 repo's `.claude/settings.local.json`, where Claude Code's "New MCP server found" dialog stores its answer: lists are merged, an
 explicit value already in the repo is kept, and it logs `inherited MCP approvals for <repo> from <parent>`. That file is personal and
 conventionally git-ignored; add `.claude/settings.local.json` to the repo's `.gitignore`. `HERDR_AGENT_AUTO_TRUST=off` disables both.
+Entries for deleted folders stay in `~/.claude.json`; they are harmless.
 
 ### Plan mode
 
@@ -240,6 +241,7 @@ done record (schema 1) in the task's artifacts dir and in the state dir's `done/
 | `HERDR_AGENT_MAX_DEPTH` | `2` | Maximum nesting depth of delegated agents. |
 | `HERDR_AGENT_ROOT` | `$TMPDIR/herdr-agents` | Where agent directories live. |
 | `HERDR_AGENT_AUTO_TRUST` | on | `off` stops auto-trusting a nested repo or worktree inside a trusted folder (and inheriting its MCP approvals). |
+| `HERDR_AGENT_PROMPT_RE` | unset | Extra regex (`re.search` on the stripped last line) that marks a line as a shell prompt, for themes the built-in detection misses (it already knows `➜`, `❯`, `λ`, oh-my-zsh robbyrussell and lines ending in a prompt character). Used when waiting for a new tab's shell before starting an agent and when restoring panes. An invalid regex is logged once and ignored. |
 | `HERDR_AGENT_SUBMIT_DELAYS` | `2,3,5,8,12` | Seconds between checks that a typed prompt was submitted. |
 | `HERDR_AGENT_BIN` | the running CLI | Overrides the CLI path advertised to hooks and agents. |
 | `HERDR_AGENT_BIN_DIR` | `~/.local/bin` | Directory of the `setup --only bin` link. |

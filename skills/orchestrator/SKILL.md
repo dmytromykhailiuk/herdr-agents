@@ -40,6 +40,10 @@ Orchestrators: `{{HERDR_AGENT}} run <role> --agent herdr-agents:<agent> --kind <
 always with `run_in_background: true` (`--timeout` defaults to 0). Stdout is one JSON line
 `{status, result_file, paths}`. Bare `run`, `wait`, `send` and `version` below are `{{HERDR_AGENT}}` subcommands.
 
+Every `{{HERDR_AGENT}} …` Bash call is one command: one line (or `\` continuations), absolute literal paths, no
+`VAR=…` lines, no shell variables except `$HERDR_AGENT`. Otherwise it is not auto-allowed and Claude Code asks the
+user to confirm it.
+
 | `<role>` = `<kind>` | `<agent>` | model/effort | statuses |
 |---|---|---|---|
 | `triage` | `triage-researcher` | sonnet medium | `implement`, `plan` |
