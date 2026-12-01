@@ -524,11 +524,12 @@ Then the orchestrator runs `/verify-loop` on the repo.
 
 ## 13. T1 orchestrators (0.2.0, integration 3)
 
-**Kinds** (`policy.py`). Orchestrator kinds: `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify`. Leaf
+**Kinds** (`policy.py`). Orchestrator kinds: `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify`,
+`reproducer` (0.3.0). Leaf
 kinds: `readonly`, `writer`, `worker`, `vault`, `verifier`. The keeper kind is named `vault` (vault-keeper/vault-reviewer and
 `agent-vault:*` infer to it). `legacy` covers the pre-0.2.0 behaviour; `main` is only a parent value. `ALLOWED` maps a parent kind
-to the kinds it may launch; leaf kinds launch nobody; `planner` may launch `research`, `design`, `critic`, `vault`, `readonly`;
-`verify` launches `verifier` and `vault`. `check_spawn` refuses a forbidden launch with exit 2. Depth limits and `--delegate` still
+to the kinds it may launch; leaf kinds launch nobody; `planner` may launch `research`, `design`, `critic`, `reproducer`, `vault`, `readonly`;
+`verify` launches `verifier` and `vault`; `reproducer` launches `readonly`, `verifier` and `vault`. `check_spawn` refuses a forbidden launch with exit 2. Depth limits and `--delegate` still
 govern `main`, `legacy` and `worker` parents.
 
 **Interactive agents and `done`.** `--interactive` agents run as real sessions; the parent's `run`/`wait` returns only on a fresh
@@ -559,6 +560,14 @@ an interactive agent dies, on `close`, and at session end. Every orchestrator sp
 `gc --artifacts` do it on demand.
 
 **Agent definitions** live in `agents/*.md`, one per orchestrator kind, launched with `--agent herdr-agents:<name> --kind <kind>`.
+
+**Reproducer** (kind `reproducer`, agent `reproducer-orchestrator`, role `reproduce`). Reproduces a reported bug and never fixes
+it. Launched by `main`, `planner`, `research` and `implementer` (not by `triage`, `design`, `critic` or `verify`); it launches
+`readonly` (code reading), `verifier` (running the repro; told never to modify tracked files and to report exact commands, exit
+codes and output excerpts) and `vault`. Like the other orchestrators, the write guard limits its writes to `HERDR_ARTIFACTS_DIR`;
+scratch tests go there too. Result: `reproduction/<slug>.md` (verdict, environment, steps, commands and observed output,
+expected vs actual, a hypothesis of the cause, blockers). `done` statuses: `reproduced`, `not_reproduced`, `cannot_reproduce`
+(blocked: no environment, data or access), with `--path reproduction=<file>`; no format check at `done`.
 
 **Compat.** agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind` (`verifier`, `vault`); older versions run as `legacy`.
 

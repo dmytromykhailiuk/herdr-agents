@@ -75,6 +75,12 @@ class AgentDefinitionsTest(unittest.TestCase):
                        "--path verify="):
             self.assertIn(needle, body)
 
+    def test_reproducer_writes_reproduction_and_runs_verifiers(self):
+        body = (AGENTS / "reproducer-orchestrator.md").read_text(encoding="utf-8")
+        for needle in ("reproduction/<slug>.md", "--kind verifier", "--path reproduction=", "reproduced",
+                       "not_reproduced", "cannot_reproduce"):
+            self.assertIn(needle, body)
+
     def test_planner_returns_plan_and_mockups(self):
         body = (AGENTS / "planner-orchestrator.md").read_text(encoding="utf-8")
         self.assertIn("--path plan=", body)

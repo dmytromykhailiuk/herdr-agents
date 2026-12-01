@@ -64,28 +64,31 @@ Every agent has a kind. Who may launch whom is decided by the kind graph, not by
 
 | kind | what it is |
 |---|---|
-| `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify` | specialized orchestrators: interactive, never edit project files, write only inside `HERDR_ARTIFACTS_DIR` (a hook enforces it) |
+| `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify`, `reproducer` | specialized orchestrators: interactive, never edit project files, write only inside `HERDR_ARTIFACTS_DIR` (a hook enforces it) |
 | `readonly` | read-only research (the `explore`/`plan` roles, `--read-only`) |
 | `writer` | edits project files; only the Implementer launches writers; writers delegate to nobody |
 | `worker` | an ordinary agent (commands, lookups); with an explicit `--kind worker`, Edit, Write and NotebookEdit are disabled; without `--kind` it keeps them, as in 0.1.2 |
-| `verifier` | verification agents (roles `verify-*`) |
+| `verifier` | verification agents (roles `verify-*`); the Reproducer runs its repro commands through them |
 | `legacy` | an agent started with `--delegate` and no kind (the 0.1 behavior) |
 
 Knowledge-base keeper agents get their own leaf kind automatically from their role or agent name.
 
 | parent | may launch |
 |---|---|
-| main session | `worker`, `readonly`, `verifier`, `legacy`, `triage`, `research`, `planner`, `design`, `implementer`, `verify`, keeper agents |
-| `planner` | `research`, `design`, `critic`, `readonly`, keeper agents |
-| `triage`, `research`, `design`, `critic` | `readonly`, keeper agents |
-| `implementer` | `writer` |
+| main session | `worker`, `readonly`, `verifier`, `legacy`, `triage`, `research`, `planner`, `design`, `implementer`, `verify`, `reproducer`, keeper agents |
+| `planner` | `research`, `design`, `critic`, `reproducer`, `readonly`, keeper agents |
+| `research` | `readonly`, `reproducer`, keeper agents |
+| `triage`, `design`, `critic` | `readonly`, keeper agents |
+| `implementer` | `writer`, `reproducer` |
+| `reproducer` | `readonly`, `verifier`, keeper agents |
 | `verify` | `verifier`, keeper agents |
 | `legacy` | `readonly` |
 | leaf kinds | nobody |
 
 - The kind comes from `--kind KIND`, else from `--agent herdr-agents:<name>` (for example
-  `herdr-agents:planner-orchestrator` → `planner`), else from the role (`explore`/`plan`/`--read-only` →
-  `readonly`, `verify-*` → `verifier`), else `--delegate` → `legacy`, else `worker`.
+  `herdr-agents:planner-orchestrator` → `planner`, `herdr-agents:reproducer-orchestrator` → `reproducer`), else
+  from the role (`explore`/`plan`/`--read-only` → `readonly`, `verify-*` → `verifier`), else `--delegate` →
+  `legacy`, else `worker`.
 - A launch outside the table is refused with exit 2 and a message that names the allowed kinds (for example
   "planner may not launch planner (allowed: …)"). `HERDR_*` keys in `--env` are refused, so a kind cannot be forged.
 - `HERDR_AGENTS_POLICY=legacy` in the caller's environment gives `--kind worker` agents their edit tools back
@@ -117,6 +120,7 @@ Orchestrator kinds are interactive automatically; `--interactive` makes any othe
 | `design` | `approved`, `cancelled` |
 | `implementer` | `done`, `needs_plan`, `failed` |
 | `verify` | `passed`, `fixes_needed`, `declined` |
+| `reproducer` | `reproduced`, `not_reproduced`, `cannot_reproduce` (blocked: no environment, data or access) |
 | other interactive agents | `done` |
 
 Run interactive agents with `run_in_background: true` and no timeout (`--timeout` defaults to 0): they wait for the
@@ -132,7 +136,7 @@ Results of orchestrators live in a stable task directory that survives the tabs 
   gets the same slug. Descendants inherit `HERDR_ARTIFACTS_DIR` from their parent.
 - `$HA artifacts [--task SLUG]` prints the directory (creating it when needed).
 - Inside it: `triage.md`, `research/<slug>.md`, `plan.md`, `mockups/`, `critic-<n>.md`, `implementation-<n>.md`,
-  `verify-<n>.md`, `fix-tasks-<n>.md`, `prompts/`.
+  `verify-<n>.md`, `fix-tasks-<n>.md`, `reproduction/<slug>.md`, `prompts/`.
 
 ## Plan mode
 
@@ -148,6 +152,14 @@ The read-only roles stay the plan-mode equivalents of the built-in agents and do
 - Explore → `$HA run explore --model <m> --prompt-file <file>`
 - Plan (old flow, no approval in a tab) → `$HA run plan --delegate --model opus --prompt-file <file>`; the main
   session writes the plan file itself from the result, then calls ExitPlanMode.
+
+## Reproducer
+
+The Reproducer orchestrator reproduces a reported bug without fixing it. Main, the Planner, Research and the
+Implementer may start it (background, wait for `done`):
+`$HA run reproduce --agent herdr-agents:reproducer-orchestrator --kind reproducer --model opus --effort medium --prompt-file <file>`.
+It writes `reproduction/<slug>.md` (verdict, environment, steps, commands and output, expected vs actual) and
+finishes with `reproduced`, `not_reproduced` or `cannot_reproduce`, passing the file as `--path reproduction=…`.
 
 ## Run agents in parallel
 

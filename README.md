@@ -213,8 +213,11 @@ background when Herdr runs it and always exits 0.
 
 ### Orchestrator kinds (0.2.0)
 
-Inside Herdr, main routes work to seven orchestrator agents (`triage`, `research`, `planner`, `design`, `critic`, `implementer`,
-`verify`), each started with `--agent herdr-agents:<name> --kind <kind>`. An allow-list decides who may launch whom (`run`/`spawn`
+Inside Herdr, main routes work to eight orchestrator agents (`triage`, `research`, `planner`, `design`, `critic`, `implementer`,
+`verify`, `reproducer`), each started with `--agent herdr-agents:<name> --kind <kind>`. The Reproducer
+(`reproducer-orchestrator`) reproduces a reported bug without fixing it: main, the Planner, Research and the Implementer may
+start it; it reads code through `readonly` agents, runs the repro through `verifier` agents that never change tracked files,
+writes `reproduction/<slug>.md` and ends with `reproduced`, `not_reproduced` or `cannot_reproduce` (blocked). An allow-list decides who may launch whom (`run`/`spawn`
 `--kind`, leaf kinds `readonly`, `writer`, `worker`, `vault`, `verifier`). Orchestrators run interactively (`--interactive`), end
 with `herdr-agent done --status <s> --result-file <f>`, keep their files in `.agent-session/<session>/<task>/`
 (`--task SLUG`, `herdr-agent artifacts`) and may write only there: the write guard does not cover writes through Bash. Focus follows

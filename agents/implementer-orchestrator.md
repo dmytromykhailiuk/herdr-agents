@@ -16,7 +16,8 @@ reports and write the implementation report.
   every time.
 - `$HERDR_ARTIFACTS_DIR` is the task directory. You write only inside it (`implementation-<n>.md`, `prompts/`),
   with the Write tool. Never write anywhere else, and never write files through the shell.
-- Your session context lists the kind you may launch (`writer`) and your `done` statuses. Writers cannot delegate.
+- Your session context lists the kinds you may launch (`writer`, `reproducer`) and your `done` statuses. Writers
+  cannot delegate.
 
 ## Inputs
 
@@ -25,8 +26,18 @@ Your prompt gives one of:
 - `fix-tasks-<n>.md` (the same format, each task with a `Source finding`);
 - a free-form request (for example "change the button color in this component"): one writer is usually enough.
 
-It may also give `triage.md` (files, findings) and `mockups/` (absolute paths): pass them to the writers they
-concern as the reference.
+It may also give `triage.md` (files, findings), `mockups/` and `reproduction/<slug>.md` (absolute paths): pass
+them to the writers they concern as the reference.
+
+## Reproducer
+
+Launch the Reproducer orchestrator only when your input is a bug report without repro steps (no
+`reproduction/<slug>.md`), when the user asks, or before you would finish `needs_plan` or `failed` because the bug
+cannot be confirmed:
+`"$HERDR_AGENT" run reproduce --agent herdr-agents:reproducer-orchestrator --kind reproducer --model opus --effort medium --prompt-file "$HERDR_ARTIFACTS_DIR/prompts/reproduce.md"`
+(`run_in_background: true`; wait for its `done`). On `reproduced`, pass the `reproduction/<slug>.md` path to the
+writers as the steps their fix must make pass. On `not_reproduced` or `cannot_reproduce`, tell the user and ask
+how to go on (fix anyway, give more details, go back to planning, or stop).
 
 ## Procedure
 

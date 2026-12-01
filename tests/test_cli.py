@@ -202,10 +202,15 @@ class KindGateTest(CliTestCase):
     def test_allow_list_rejections(self):
         for parent, args, needle in (
                 ("planner", ("planner", "--kind", "planner"),
-                 "planner may not launch planner (allowed: research, design, critic, vault, readonly)"),
+                 "planner may not launch planner (allowed: research, design, critic, reproducer, vault, readonly)"),
                 ("implementer", ("explore",), "implementer may not launch readonly"),
                 ("writer", ("explore",), "writer may not launch readonly (allowed: none)"),
-                ("verify", ("w", "--kind", "writer"), "verify may not launch writer")):
+                ("verify", ("w", "--kind", "writer"), "verify may not launch writer"),
+                ("reproducer", ("w", "--kind", "writer"), "reproducer may not launch writer"),
+                ("triage", ("reproduce", "--kind", "reproducer"), "triage may not launch reproducer"),
+                ("design", ("reproduce", "--kind", "reproducer"), "design may not launch reproducer"),
+                ("critic", ("reproduce", "--kind", "reproducer"), "critic may not launch reproducer"),
+                ("verify", ("reproduce", "--kind", "reproducer"), "verify may not launch reproducer")):
             with self.subTest(parent=parent, args=args):
                 r = self.run_cli("spawn", *args, "--prompt", "x", env=self.agent_env(parent))
                 self.assertEqual(r.returncode, 2, r.stderr)
@@ -225,6 +230,13 @@ class KindGateTest(CliTestCase):
         start = [c for c in self.fake_calls() if c[:2] == ["agent", "start"]][-1]
         self.assertNotIn("--disallowedTools", start)
         self.assertEqual(self.meta(aid)["parent_agent_id"], "implementer-aaaaaa")
+
+    def test_reproducer_launches_verifier(self):
+        r = self.run_cli("spawn", "repro-run", "--kind", "verifier", "--prompt", "x",
+                         env=self.agent_env("reproducer", depth="2"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        meta = self.meta(r.stdout.strip())
+        self.assertEqual((meta["kind"], meta["parent_agent_id"]), ("verifier", "reproducer-aaaaaa"))
 
     def test_explicit_worker_cannot_edit_unless_legacy_policy(self):
         self.spawn("--kind", "worker")

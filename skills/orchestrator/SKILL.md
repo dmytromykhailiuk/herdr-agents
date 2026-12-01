@@ -1,6 +1,6 @@
 ---
 name: orchestrator
-description: Orchestrator mode for main Claude sessions. The main agent never does task work itself (no code reading, edits, investigation, planning, architecture, review, QA, or running commands). It routes the work, picks model and effort per subtask, delegates to sub-agents and to specialized interactive orchestrators (Triage, Research, Planner, Design, Implementer, Verify; herdr-agent inside Herdr, the Agent tool outside) and passes only statuses, paths and condensed results along. The herdr-agents plugin injects it into every main session at start (opt out with CLAUDE_ORCHESTRATOR=off). Use on "/orchestrator" or "orchestrator mode".
+description: Orchestrator mode for main Claude sessions. The main agent never does task work itself (no code reading, edits, investigation, planning, architecture, review, QA, or running commands). It routes the work, picks model and effort per subtask, delegates to sub-agents and to specialized interactive orchestrators (Triage, Research, Planner, Design, Implementer, Verify, Reproducer; herdr-agent inside Herdr, the Agent tool outside) and passes only statuses, paths and condensed results along. The herdr-agents plugin injects it into every main session at start (opt out with CLAUDE_ORCHESTRATOR=off). Use on "/orchestrator" or "orchestrator mode".
 ---
 
 # Orchestrator mode
@@ -18,6 +18,7 @@ edits, investigation, planning, review, QA or commands; even a one-liner goes to
 | any other change to code or files | Triage → `implement`: Implementer, `plan`: Planner (pass `triage.md`) |
 | find, how does it work, figure out (e.g. "знайди / як працює / розберись") | Research, never a plain explore |
 | a UI mockup only | Design |
+| reproduce a bug (e.g. "відтвори баг") | Reproducer |
 | commands, simple lookups, no code changes | an ordinary sub-agent |
 | Planner `approved` | Implementer with `plan.md` (and `mockups/`) |
 | Implementer `done` or `failed` | Verify with `implementation-<n>.md`, the plan or fix-tasks and `mockups/` |
@@ -52,7 +53,9 @@ user to confirm it.
 | `design` | `design-orchestrator` | opus medium | `approved`, `cancelled` |
 | `implementer` | `implementer-orchestrator` | opus medium | `done`, `needs_plan`, `failed` |
 | `verify` | `verify-orchestrator` | opus medium | `passed`, `fixes_needed`, `declined` |
+| `reproducer` | `reproducer-orchestrator` | opus medium | `reproduced`, `not_reproduced`, `cannot_reproduce` |
 
+- The Reproducer's role is `reproduce`: `run reproduce --agent herdr-agents:reproducer-orchestrator --kind reproducer …`.
 - `--task <slug>`: one `[a-z0-9-]` slug per user task, the same for all its orchestrators; they share
   `<repo>/.agent-session/<root session>/<slug>/`.
 - The prompt (a file in the scratchpad) states the user's request in their words, the repos (absolute paths), the
@@ -124,6 +127,7 @@ start them in the background; you are notified when one exits.
 | Design | `mockups/` |
 | Implementer | `implementation-<n>.md` |
 | Verify | `verify-<n>.md`, `fix-tasks-<n>.md` |
+| Reproducer | `reproduction/<slug>.md` |
 
 - All orchestrators of one task share its artifacts directory `<repo>/.agent-session/<root session>/<slug>/`
   (git-ignored through `.git/info/exclude`), which survives the tabs closing.
@@ -132,6 +136,10 @@ start them in the background; you are notified when one exits.
   it implemented and `mockups/`. On Verify `fixes_needed`, start a new Implementer with `fix-tasks-<n>.md`, then a
   new Verify with the previous `verify-<n>.md`. On Implementer `needs_plan`, the Implementer is already closed;
   start the Planner with its `implementation-<n>.md` (reason and notes).
+- Reproducer: main starts it for "reproduce this bug" requests and passes on only its status and
+  `reproduction/<slug>.md` path (for example to Triage or the Planner when the user then wants a fix). The Planner,
+  Research and the Implementer start it themselves when a bug report has no verified repro steps. It never fixes
+  the bug; `cannot_reproduce` means it was blocked (no environment, data or access).
 - Ordinary sub-agents never change code in this flow: start them with `--kind worker`, which disables their
   file-editing tools.
 - Exit code `0` gives the JSON result. After a Herdr restart, `{{HERDR_AGENT}} wait <id> --close` picks up a

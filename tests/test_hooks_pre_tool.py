@@ -475,7 +475,7 @@ class KindRedirectTest(PreAgentCase):
         return self.herdr_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_KIND=kind, HERDR_AGENT_ID=f"{kind}-abc123", **extra)
 
     def test_orchestrators_redirect_agent_tool(self):
-        for kind in ("triage", "research", "planner", "design", "critic", "implementer", "verify"):
+        for kind in ("triage", "research", "planner", "design", "critic", "reproducer", "implementer", "verify"):
             with self.subTest(kind):
                 argv = self.command_of(self.denied(self.agent("agent-vault:vault-keeper", env=self.kind_env(kind))))
                 self.assertEqual(argv[1:5], ["run", "vault-keeper", "--agent", "agent-vault:vault-keeper"])
@@ -545,7 +545,8 @@ class PreBashKindTest(PreBashCase):
             with self.subTest(agent):
                 self.assert_allowed(f"{cli} run planner --agent {agent} -f /tmp/p.md", mode="plan")
         for agent in ("herdr-agents:implementer-orchestrator", "herdr-agents:design-orchestrator",
-                      "herdr-agents:verify-orchestrator", "herdr-agents:triage-researcher"):
+                      "herdr-agents:verify-orchestrator", "herdr-agents:triage-researcher",
+                      "herdr-agents:reproducer-orchestrator"):
             with self.subTest(agent):
                 self.assert_silent(f"{cli} run x --agent {agent} -f /tmp/p.md", mode="plan")
         self.assert_silent(f"{cli} run planner --agent herdr-agents:planner-orchestrator -f /tmp/p.md "
@@ -640,6 +641,12 @@ class PreWriteTest(IsolatedTestCase):
                     json.dumps({"tool_name": "Write", "tool_input": {"file_path": 5}})):
             with self.subTest(raw):
                 self.assertEqual(self.decision(None, raw=raw), "deny")
+
+    def test_reproducer_guarded(self):
+        env = self.kind_env("reproducer")
+        self.assertEqual(self.decision(self.adir / "reproduction" / "bug.md", env=env), "allow")
+        self.assertEqual(self.decision(self.repo / "src.py", env=env), "deny")
+        self.assertEqual(self.decision(self.adir / "p.md", env=self.kind_env("reproducer", adir="")), "deny")
 
     def test_only_orchestrator_kinds_guarded(self):
         for kind in ("writer", "worker", "readonly", "vault", "verifier", "legacy", "bogus"):

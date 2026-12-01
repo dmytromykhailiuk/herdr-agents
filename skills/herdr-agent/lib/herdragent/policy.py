@@ -2,24 +2,26 @@ import os
 
 from .core import EXIT_USAGE, CliError
 
-TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, IMPLEMENTER, VERIFY = (
-    "triage", "research", "planner", "design", "critic", "implementer", "verify")
+TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, REPRODUCER, IMPLEMENTER, VERIFY = (
+    "triage", "research", "planner", "design", "critic", "reproducer", "implementer", "verify")
 READONLY, WRITER, WORKER, VAULT, VERIFIER = "readonly", "writer", "worker", "vault", "verifier"
 LEGACY = "legacy"
 MAIN = "main"
 
-ORCHESTRATOR_KINDS = (TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, IMPLEMENTER, VERIFY)
+ORCHESTRATOR_KINDS = (TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, REPRODUCER, IMPLEMENTER, VERIFY)
 LEAF_KINDS = (READONLY, WRITER, WORKER, VAULT, VERIFIER)
 ALL_KINDS = ORCHESTRATOR_KINDS + LEAF_KINDS + (LEGACY,)
 
 ALLOWED = {
-    MAIN: (WORKER, READONLY, VAULT, VERIFIER, TRIAGE, RESEARCH, PLANNER, DESIGN, IMPLEMENTER, VERIFY, LEGACY),
-    PLANNER: (RESEARCH, DESIGN, CRITIC, VAULT, READONLY),
+    MAIN: (WORKER, READONLY, VAULT, VERIFIER, TRIAGE, RESEARCH, PLANNER, DESIGN, REPRODUCER, IMPLEMENTER, VERIFY,
+           LEGACY),
+    PLANNER: (RESEARCH, DESIGN, CRITIC, REPRODUCER, VAULT, READONLY),
     TRIAGE: (READONLY, VAULT),
-    RESEARCH: (READONLY, VAULT),
+    RESEARCH: (READONLY, VAULT, REPRODUCER),
     DESIGN: (READONLY, VAULT),
     CRITIC: (READONLY, VAULT),
-    IMPLEMENTER: (WRITER,),
+    REPRODUCER: (READONLY, VAULT, VERIFIER),
+    IMPLEMENTER: (WRITER, REPRODUCER),
     VERIFY: (VERIFIER, VAULT),
     LEGACY: (READONLY,),
 }
@@ -30,6 +32,7 @@ DONE_STATUSES = {
     PLANNER: ("approved", "rejected", "cancelled"),
     DESIGN: ("approved", "cancelled"),
     CRITIC: ("done",),
+    REPRODUCER: ("reproduced", "not_reproduced", "cannot_reproduce"),
     IMPLEMENTER: ("done", "needs_plan", "failed"),
     VERIFY: ("passed", "fixes_needed", "declined"),
 }
@@ -42,6 +45,7 @@ AGENT_KINDS = {
     "planner-orchestrator": PLANNER,
     "design-orchestrator": DESIGN,
     "critic-orchestrator": CRITIC,
+    "reproducer-orchestrator": REPRODUCER,
     "implementer-orchestrator": IMPLEMENTER,
     "verify-orchestrator": VERIFY,
 }

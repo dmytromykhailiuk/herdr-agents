@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 - 2026-12-01
+
+Integration stays 3.
+
+- New interactive orchestrator **Reproducer** (kind `reproducer`, agent `reproducer-orchestrator`): reproduces a reported bug without fixing it, through `readonly` agents for code reading and `verifier` agents for the repro commands, and writes `reproduction/<slug>.md`. It finishes with `reproduced`, `not_reproduced` or `cannot_reproduce` (blocked: no environment, data or access).
+- Main, the Planner, Research and the Implementer may start the Reproducer (`run reproduce --agent herdr-agents:reproducer-orchestrator --kind reproducer`); the orchestrator skill routes "reproduce this bug" requests to it, and the Planner, Research and Implementer definitions say when to start it and how to use its result.
+
 ## 0.2.2 - 2026-11-30
 
 Integration stays 3.

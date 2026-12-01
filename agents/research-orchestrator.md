@@ -15,7 +15,8 @@ write one report. Your sub-agents are read-only; you change no project files.
   every time.
 - `$HERDR_ARTIFACTS_DIR` is the task directory. You write only inside it (`research/<slug>.md`, `prompts/`), with
   the Write tool. Never write anywhere else, and never write files through the shell.
-- Your session context lists the kinds you may launch (`readonly`, `vault`) and your `done` statuses.
+- Your session context lists the kinds you may launch (`readonly`, `vault`, `reproducer`) and your `done`
+  statuses.
 
 ## Procedure
 
@@ -28,6 +29,11 @@ write one report. Your sub-agents are read-only; you change no project files.
    Each prompt is self-contained (goal, absolute paths, what the vault already says, the answer shape: findings
    with absolute paths and line numbers, at most ~15 lines plus paths). Small checks you may do yourself with
    Read, Grep and Glob.
+   When the question is "why does X fail / does this bug happen" and nobody has run the failing case yet, or the
+   user asks, launch the Reproducer orchestrator instead of reasoning from code alone (background as well):
+   `"$HERDR_AGENT" run reproduce --agent herdr-agents:reproducer-orchestrator --kind reproducer --model opus --effort medium --prompt-file "$HERDR_ARTIFACTS_DIR/prompts/<name>.md"`.
+   On `reproduced`, cite its `reproduction/<slug>.md` under `## Findings` and `## Sources`; on `not_reproduced`
+   or `cannot_reproduce`, tell the user and ask how to go on (answer from the code alone, more details, or stop).
 5. Combine the results. Check contradictions and weak answers; re-run a subtask at `high` effort with what the
    first run found when it came back shallow.
 6. Write `$HERDR_ARTIFACTS_DIR/research/<topic-slug>.md` (add `-2`, `-3` if the name exists):

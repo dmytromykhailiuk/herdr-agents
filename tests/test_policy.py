@@ -10,13 +10,14 @@ from herdragent.core import EXIT_USAGE, CliError  # noqa: E402
 
 EXPECTED = {
     "main": {"worker", "readonly", "vault", "verifier", "triage", "research", "planner", "design",
-             "implementer", "verify", "legacy"},
-    "planner": {"research", "design", "critic", "vault", "readonly"},
+             "reproducer", "implementer", "verify", "legacy"},
+    "planner": {"research", "design", "critic", "reproducer", "vault", "readonly"},
     "triage": {"readonly", "vault"},
-    "research": {"readonly", "vault"},
+    "research": {"readonly", "vault", "reproducer"},
     "design": {"readonly", "vault"},
     "critic": {"readonly", "vault"},
-    "implementer": {"writer"},
+    "reproducer": {"readonly", "vault", "verifier"},
+    "implementer": {"writer", "reproducer"},
     "verify": {"verifier", "vault"},
     "legacy": {"readonly"},
     "readonly": set(), "writer": set(), "worker": set(), "vault": set(), "verifier": set(),
@@ -26,7 +27,8 @@ EXPECTED = {
 class KindsTest(unittest.TestCase):
     def test_kind_sets(self):
         self.assertEqual(policy.ORCHESTRATOR_KINDS,
-                         ("triage", "research", "planner", "design", "critic", "implementer", "verify"))
+                         ("triage", "research", "planner", "design", "critic", "reproducer", "implementer",
+                          "verify"))
         self.assertEqual(policy.LEAF_KINDS, ("readonly", "writer", "worker", "vault", "verifier"))
         self.assertEqual(set(policy.ALL_KINDS), set(policy.ORCHESTRATOR_KINDS) | set(policy.LEAF_KINDS) | {"legacy"})
         self.assertNotIn("main", policy.ALL_KINDS)
@@ -35,7 +37,8 @@ class KindsTest(unittest.TestCase):
         self.assertEqual(policy.DONE_STATUSES, {
             "triage": ("implement", "plan"), "research": ("done",),
             "planner": ("approved", "rejected", "cancelled"), "design": ("approved", "cancelled"),
-            "critic": ("done",), "implementer": ("done", "needs_plan", "failed"),
+            "critic": ("done",), "reproducer": ("reproduced", "not_reproduced", "cannot_reproduce"),
+            "implementer": ("done", "needs_plan", "failed"),
             "verify": ("passed", "fixes_needed", "declined"),
         })
         self.assertEqual(set(policy.DONE_STATUSES), set(policy.ORCHESTRATOR_KINDS))
@@ -72,10 +75,10 @@ class CheckSpawnTest(unittest.TestCase):
         with self.assertRaises(CliError) as cm:
             policy.check_spawn("planner", "planner")
         self.assertEqual(str(cm.exception),
-                         "planner may not launch planner (allowed: research, design, critic, vault, readonly)")
+                         "planner may not launch planner (allowed: research, design, critic, reproducer, vault, readonly)")
         with self.assertRaises(CliError) as cm:
             policy.check_spawn("implementer", "readonly")
-        self.assertEqual(str(cm.exception), "implementer may not launch readonly (allowed: writer)")
+        self.assertEqual(str(cm.exception), "implementer may not launch readonly (allowed: writer, reproducer)")
         with self.assertRaises(CliError) as cm:
             policy.check_spawn("writer", "readonly")
         self.assertEqual(str(cm.exception), "writer may not launch readonly (allowed: none)")
@@ -88,7 +91,7 @@ class CheckSpawnTest(unittest.TestCase):
         def depth(kind, seen=()):
             kids = policy.allowed_children(kind)
             return 0 if not kids else 1 + max(depth(c, seen + (kind,)) for c in kids)
-        self.assertEqual(depth("main"), 3)
+        self.assertEqual(depth("main"), 4)
 
 
 class InferKindTest(unittest.TestCase):
@@ -109,6 +112,7 @@ class InferKindTest(unittest.TestCase):
             "herdr-agents:research-orchestrator": "research", "herdr-agents:planner-orchestrator": "planner",
             "herdr-agents:design-orchestrator": "design", "herdr-agents:critic-orchestrator": "critic",
             "herdr-agents:implementer-orchestrator": "implementer", "verify-orchestrator": "verify",
+            "herdr-agents:reproducer-orchestrator": "reproducer", "reproducer-orchestrator": "reproducer",
         }
         for agent, kind in cases.items():
             self.assertEqual(policy.infer_kind(agent=agent, read_only=True), kind, agent)

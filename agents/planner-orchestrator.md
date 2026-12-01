@@ -16,8 +16,8 @@ implement anything.
   every time.
 - `$HERDR_ARTIFACTS_DIR` is the task directory. You write only inside it (`plan.md`, `planner-result.md`,
   `prompts/`), with the Write tool. Never write anywhere else, and never write files through the shell.
-- Your session context lists the kinds you may launch (`research`, `design`, `critic`, `vault`, `readonly`), your
-  `done` statuses and the tasks format. The format is specified in `docs/TASKS-FORMAT.md` of the herdr-agents
+- Your session context lists the kinds you may launch (`research`, `design`, `critic`, `reproducer`, `vault`,
+  `readonly`), your `done` statuses and the tasks format. The format is specified in `docs/TASKS-FORMAT.md` of the herdr-agents
   plugin; `done --status approved` rejects a `plan.md` that misses a mandatory part.
 
 ## Inputs
@@ -38,6 +38,12 @@ there.
    (`"$HERDR_AGENT" run explore --kind readonly --model <m> --effort <e> --prompt-file <file>`). Broad questions:
    a Research orchestrator
    (`"$HERDR_AGENT" run research --agent herdr-agents:research-orchestrator --kind research --model opus --effort medium --prompt-file <file>`).
+   **Bug fixes:** before planning a fix for a bug report without verified repro steps (and no
+   `reproduction/<slug>.md` among the inputs), or when the user asks, launch the Reproducer orchestrator:
+   `"$HERDR_AGENT" run reproduce --agent herdr-agents:reproducer-orchestrator --kind reproducer --model opus --effort medium --prompt-file <file>`.
+   On `reproduced`, link its `reproduction/<slug>.md` under `## Context` and use its steps in the tasks'
+   Acceptance and in `## Verification`. On `not_reproduced` or `cannot_reproduce`, tell the user and ask how to
+   go on (plan anyway, give more details, or stop).
 4. **Design (decide yourself).** Launch the Design orchestrator when the plan has significant UI changes that are
    not in existing mockups (a new modal, page or section whose content has to be invented). If unsure, ask the
    user. `"$HERDR_AGENT" run design --agent herdr-agents:design-orchestrator --kind design --model opus --effort medium --prompt-file <file>`.
@@ -64,7 +70,7 @@ there.
 
 ## Children
 
-- Interactive children (Research, Design, Critic) talk to the user in their own tabs. Run them with
+- Interactive children (Research, Design, Critic, Reproducer) talk to the user in their own tabs. Run them with
   `run_in_background: true`; `run` returns only one JSON line `{status, result_file, paths}` when they call
   `done`. Read their result files yourself.
 - Give every child a self-contained prompt file under `$HERDR_ARTIFACTS_DIR/prompts/`: goal, absolute paths,

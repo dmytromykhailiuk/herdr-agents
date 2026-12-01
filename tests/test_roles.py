@@ -169,14 +169,14 @@ class KindRolesTest(unittest.TestCase):
         self.assertNotIn(roles.SYSTEM_PROMPT, prompt)
         self.assertIn("`'/opt/x y/herdr-agent' done --status <STATUS> --result-file <ABSOLUTE_PATH>", prompt)
         self.assertIn("allowed statuses: approved, rejected, cancelled.", prompt)
-        self.assertIn("Kinds you may launch: research, design, critic, vault, readonly;", prompt)
+        self.assertIn("Kinds you may launch: research, design, critic, reproducer, vault, readonly;", prompt)
         self.assertIn("`'/opt/x y/herdr-agent' run <role> --kind <kind>", prompt)
         self.assertIn("$HERDR_ARTIFACTS_DIR", prompt)
         self.assertNotIn(roles.DELEGATE_TEMPLATE[:40], prompt)
 
     def test_orchestrator_prompt_ignores_legacy_delegate(self):
         prompt = self.prompt(build("x", kind="implementer", interactive=True, delegate=True))
-        self.assertIn("Kinds you may launch: writer;", prompt)
+        self.assertIn("Kinds you may launch: writer, reproducer;", prompt)
         self.assertNotIn("read-only subtasks", prompt)
 
     def test_interactive_non_orchestrator(self):
