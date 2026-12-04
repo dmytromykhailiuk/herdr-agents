@@ -289,11 +289,25 @@ class SessionStartKindTest(IsolatedTestCase):
         self.assertNotIn("TASKS-FORMAT.md", self.start(self.kind_env("design")))
         self.assertNotIn("TASKS-FORMAT.md", self.start(self.kind_env("implementer")))
         self.assertNotIn("TASKS-FORMAT.md", self.start(self.kind_env("reproducer")))
+        self.assertNotIn("TASKS-FORMAT.md", self.start(self.kind_env("test-strategy")))
+        self.assertNotIn("TASKS-FORMAT.md", self.start(self.kind_env("test-review")))
 
     def test_reproducer_context(self):
         text = self.start(self.kind_env("reproducer"), agent_type="herdr-agents:reproducer-orchestrator")
         self.assertIn(" done --status <reproduced|not_reproduced|cannot_reproduce>", text)
         self.assertIn("You may launch only these kinds: readonly, vault, verifier.", text)
+        self.assertIn("Write guard: Edit and Write work only inside the artifacts directory", text)
+
+    def test_test_strategy_context(self):
+        text = self.start(self.kind_env("test-strategy"), agent_type="herdr-agents:test-strategy-orchestrator")
+        self.assertIn(" done --status <proposed|not_needed>", text)
+        self.assertIn("You may launch only these kinds: readonly, vault.", text)
+        self.assertIn("Write guard: Edit and Write work only inside the artifacts directory", text)
+
+    def test_test_review_context(self):
+        text = self.start(self.kind_env("test-review"), agent_type="herdr-agents:test-review-orchestrator")
+        self.assertIn(" done --status <passed|issues_found>", text)
+        self.assertIn("You may launch only these kinds: readonly, vault.", text)
         self.assertIn("Write guard: Edit and Write work only inside the artifacts directory", text)
 
     def test_orchestrator_off_still_injects_kind_context(self):

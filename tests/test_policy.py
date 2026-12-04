@@ -11,13 +11,15 @@ from herdragent.core import EXIT_USAGE, CliError  # noqa: E402
 EXPECTED = {
     "main": {"worker", "readonly", "vault", "verifier", "triage", "research", "planner", "design",
              "reproducer", "implementer", "verify", "legacy"},
-    "planner": {"research", "design", "critic", "reproducer", "vault", "readonly"},
+    "planner": {"research", "design", "critic", "test-strategy", "reproducer", "vault", "readonly"},
     "triage": {"readonly", "vault"},
     "research": {"readonly", "vault", "reproducer"},
     "design": {"readonly", "vault"},
     "critic": {"readonly", "vault"},
     "reproducer": {"readonly", "vault", "verifier"},
-    "implementer": {"writer", "reproducer"},
+    "implementer": {"writer", "reproducer", "test-review"},
+    "test-strategy": {"readonly", "vault"},
+    "test-review": {"readonly", "vault"},
     "verify": {"verifier", "vault"},
     "legacy": {"readonly"},
     "readonly": set(), "writer": set(), "worker": set(), "vault": set(), "verifier": set(),
@@ -28,7 +30,7 @@ class KindsTest(unittest.TestCase):
     def test_kind_sets(self):
         self.assertEqual(policy.ORCHESTRATOR_KINDS,
                          ("triage", "research", "planner", "design", "critic", "reproducer", "implementer",
-                          "verify"))
+                          "verify", "test-strategy", "test-review"))
         self.assertEqual(policy.LEAF_KINDS, ("readonly", "writer", "worker", "vault", "verifier"))
         self.assertEqual(set(policy.ALL_KINDS), set(policy.ORCHESTRATOR_KINDS) | set(policy.LEAF_KINDS) | {"legacy"})
         self.assertNotIn("main", policy.ALL_KINDS)
@@ -40,6 +42,7 @@ class KindsTest(unittest.TestCase):
             "critic": ("done",), "reproducer": ("reproduced", "not_reproduced", "cannot_reproduce"),
             "implementer": ("done", "needs_plan", "failed"),
             "verify": ("passed", "fixes_needed", "declined"),
+            "test-strategy": ("proposed", "not_needed"), "test-review": ("passed", "issues_found"),
         })
         self.assertEqual(set(policy.DONE_STATUSES), set(policy.ORCHESTRATOR_KINDS))
         self.assertEqual(policy.done_statuses("worker"), ("done",))
@@ -75,10 +78,12 @@ class CheckSpawnTest(unittest.TestCase):
         with self.assertRaises(CliError) as cm:
             policy.check_spawn("planner", "planner")
         self.assertEqual(str(cm.exception),
-                         "planner may not launch planner (allowed: research, design, critic, reproducer, vault, readonly)")
+                         "planner may not launch planner "
+                         "(allowed: research, design, critic, test-strategy, reproducer, vault, readonly)")
         with self.assertRaises(CliError) as cm:
             policy.check_spawn("implementer", "readonly")
-        self.assertEqual(str(cm.exception), "implementer may not launch readonly (allowed: writer, reproducer)")
+        self.assertEqual(str(cm.exception), "implementer may not launch readonly "
+                         "(allowed: writer, reproducer, test-review)")
         with self.assertRaises(CliError) as cm:
             policy.check_spawn("writer", "readonly")
         self.assertEqual(str(cm.exception), "writer may not launch readonly (allowed: none)")
@@ -113,6 +118,8 @@ class InferKindTest(unittest.TestCase):
             "herdr-agents:design-orchestrator": "design", "herdr-agents:critic-orchestrator": "critic",
             "herdr-agents:implementer-orchestrator": "implementer", "verify-orchestrator": "verify",
             "herdr-agents:reproducer-orchestrator": "reproducer", "reproducer-orchestrator": "reproducer",
+            "herdr-agents:test-strategy-orchestrator": "test-strategy",
+            "test-review-orchestrator": "test-review",
         }
         for agent, kind in cases.items():
             self.assertEqual(policy.infer_kind(agent=agent, read_only=True), kind, agent)

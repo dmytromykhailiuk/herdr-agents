@@ -61,7 +61,7 @@ class AgentDefinitionsTest(unittest.TestCase):
         for name, kind in policy.AGENT_KINDS.items():
             with self.subTest(agent=name):
                 body = (AGENTS / f"{name}.md").read_text(encoding="utf-8")
-                launched = set(re.findall(r"run [^\n`]*--kind ([a-z]+)", body))
+                launched = set(re.findall(r"run [^\n`]*--kind ([a-z][a-z-]*)", body))
                 self.assertTrue(launched)
                 self.assertLessEqual(launched, set(policy.allowed_children(kind)))
 
@@ -86,6 +86,30 @@ class AgentDefinitionsTest(unittest.TestCase):
         self.assertIn("--path plan=", body)
         self.assertIn("--path mockups=", body)
         self.assertIn("vault guardrails", body)
+        self.assertIn("--kind test-strategy", body)
+        self.assertIn("test-strategy-<n>.md", body)
+
+    def test_implementer_runs_test_review_only_when_tests_were_written(self):
+        body = (AGENTS / "implementer-orchestrator.md").read_text(encoding="utf-8")
+        for needle in ("--kind test-review", "test-review-<n>.md", "## Tests", "## Test review",
+                       "**Limit: at most 3 test-review rounds per run, then ask the user.**",
+                       "**No tests written: skip the review**", "skipped (no tests written)",
+                       "the user chose `failed` after 3 test-review rounds"):
+            self.assertIn(needle, body)
+
+    def test_test_strategy_proposes_only_warranted_tests(self):
+        body = (AGENTS / "test-strategy-orchestrator.md").read_text(encoding="utf-8")
+        for needle in ("test-strategy-<n>.md", "--path test_strategy=", "proposed", "not_needed",
+                       "--kind readonly", "Why not unit", "Not covered"):
+            self.assertIn(needle, body)
+
+    def test_test_review_is_static_and_traceable(self):
+        body = (AGENTS / "test-review-orchestrator.md").read_text(encoding="utf-8")
+        for needle in ("test-review-<n>.md", "--path test_review=", "passed", "issues_found",
+                       "Traceability", "blocking"):
+            self.assertIn(needle, body)
+        self.assertNotIn("--kind verifier", body)
+        self.assertNotIn("--kind writer", body)
 
 
 class OrchestratorRoutingTest(unittest.TestCase):
@@ -94,14 +118,13 @@ class OrchestratorRoutingTest(unittest.TestCase):
 
     def test_table_matches_policy(self):
         for name, kind in policy.AGENT_KINDS.items():
-            if kind == policy.CRITIC:
+            if not policy.may_spawn(policy.MAIN, kind):
                 continue
             with self.subTest(agent=name):
                 row = next(line for line in self.text.splitlines() if f"| `{name}` |" in line)
                 self.assertIn(f"| `{kind}` |", row)
                 for status in policy.done_statuses(kind):
                     self.assertIn(f"`{status}`", row)
-                self.assertTrue(policy.may_spawn(policy.MAIN, kind))
 
     def test_routing_rules(self):
         for needle in ("plan mode is on | Planner", "сплануй", "просто зміни", "Triage", "Research",

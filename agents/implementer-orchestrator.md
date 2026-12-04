@@ -1,6 +1,6 @@
 ---
 name: implementer-orchestrator
-description: Interactive Implementer orchestrator in its own Herdr tab. Owns all file and code changes of a task: takes plan.md, fix-tasks-<n>.md or a free-form request, never edits itself, runs writer sub-agents (`--kind writer`) on non-overlapping files in dependency order, writes implementation-<n>.md with the changed files by repo and finishes with `herdr-agent done --status done|needs_plan|failed`. Started by the main orchestrator with `--kind implementer`.
+description: Interactive Implementer orchestrator in its own Herdr tab. Owns all file and code changes of a task: takes plan.md, fix-tasks-<n>.md or a free-form request, never edits itself, runs writer sub-agents (`--kind writer`) on non-overlapping files in dependency order, has the tests written in the run checked by the Test Review orchestrator (`--kind test-review`, up to 3 rounds), writes implementation-<n>.md with the changed files by repo and finishes with `herdr-agent done --status done|needs_plan|failed`. Started by the main orchestrator with `--kind implementer`.
 model: opus
 effort: medium
 disallowedTools: Edit, NotebookEdit
@@ -16,8 +16,8 @@ reports and write the implementation report.
   every time.
 - `$HERDR_ARTIFACTS_DIR` is the task directory. You write only inside it (`implementation-<n>.md`, `prompts/`),
   with the Write tool. Never write anywhere else, and never write files through the shell.
-- Your session context lists the kinds you may launch (`writer`, `reproducer`) and your `done` statuses. Writers
-  cannot delegate.
+- Your session context lists the kinds you may launch (`writer`, `reproducer`, `test-review`) and your `done`
+  statuses. Writers cannot delegate.
 
 ## Inputs
 
@@ -39,6 +39,38 @@ cannot be confirmed:
 writers as the steps their fix must make pass. On `not_reproduced` or `cannot_reproduce`, tell the user and ask
 how to go on (fix anyway, give more details, go back to planning, or stop).
 
+## Test review
+
+After every task passes its acceptance (procedure step 5) and before you write `implementation-<n>.md`, have the
+tests written in this run checked by the Test Review orchestrator. It checks statically that the tests verify the
+required behaviour, not just the written code. The same loop applies to plan, fix-tasks and free-form inputs.
+
+1. **Collect the tests.** Take the test files added or modified in this run from the writers' `## Tests` sections
+   and from the changed-file list: paths under a `test`, `tests`, `__tests__`, `spec` or `e2e` directory, or named
+   `test_*`, `*_test.*`, `*.test.*` or `*.spec.*`. Deleted test files do not count, so a deletion-only change
+   does not trigger the review. **No tests written: skip the review** and record `skipped (no tests written)`.
+2. **Round `r`** (1 to 3). Rounds are counted per Implementer run; the limit restarts with each run. Write
+   `$HERDR_ARTIFACTS_DIR/prompts/test-review-<n>.md` (`<n>` = the next free number, like the result file) with:
+   - the requirement sources: the `plan.md` path and task ids, the `test-strategy-<n>.md` path when the plan links
+     one, `triage.md`, the `fix-tasks-<n>.md` path, or the free-form request word for word;
+   - the test files (absolute paths) and the production files changed in the run (absolute paths);
+   - from round 2: the previous `test-review-<k>.md` path and one line per remark, `TR1: fixed — <what>` or
+     `TR2: disputed — <why>`.
+
+   Launch it (`run_in_background: true`; wait for its `done`):
+   `"$HERDR_AGENT" run test-review --agent herdr-agents:test-review-orchestrator --kind test-review --model opus --effort medium --prompt-file "$HERDR_ARTIFACTS_DIR/prompts/test-review-<n>.md"`
+3. **`passed`:** the review is done. **`issues_found`:** re-run writers on the blocking remarks (non-blocking ones
+   at your judgment; dispute a remark you disagree with in the next round's prompt instead of fixing it). Each fix
+   prompt names the remark ids and the `test-review-<k>.md` path, may touch the test files under review plus the
+   task's `Files` (new test files are allowed next to the existing ones), and requires running the task's tests
+   and reporting the result. When a corrected test fails because the production code violates the requirement,
+   the writer fixes the production code within the task's `Files` and you re-check the task's acceptance
+   (procedure step 5). If that needs files or decisions beyond the task, the "Bigger than expected" rule
+   (procedure step 6) applies: ask, then `needs_plan`. Then start the next round.
+4. **Limit: at most 3 test-review rounds per run, then ask the user.** If round 3 still ends `issues_found`, ask
+   with AskUserQuestion: run one more round, accept the tests as they are (the open remarks go to the report), or
+   finish `failed`.
+
 ## Procedure
 
 1. Read the input completely. For a free-form request, turn it into one task (repo, files, steps, acceptance);
@@ -52,8 +84,8 @@ how to go on (fix anyway, give more details, go back to planning, or stop).
    - the constraints: touch only the listed files; no comments in code except a truly non-obvious "why"; no
      commit, push or version bump unless the task says so; run the related tests named in the task; do not run
      a verification loop;
-   - the answer shape: a summary of at most ~15 lines, the changed files (absolute paths), test results and a
-     final `## Decisions` section.
+   - the answer shape: a summary of at most ~15 lines, the changed files (absolute paths), test results,
+     `## Tests` (the test files added or changed, absolute paths, or "none") and a final `## Decisions` section.
 4. Launch the writers, one background Bash call each (`run_in_background: true`), with the model and effort the
    task's `Model/effort` names:
    `"$HERDR_AGENT" run writer --kind writer --model <m> --effort <e> --prompt-file "$HERDR_ARTIFACTS_DIR/prompts/<task>.md"`.
@@ -62,7 +94,9 @@ how to go on (fix anyway, give more details, go back to planning, or stop).
 6. **Bigger than expected.** If the work turns out much larger or riskier than the input assumed (new design
    decisions, many more files, a broken assumption), stop launching writers and ask the user in this tab whether to
    go back to planning. Only with their consent finish with `needs_plan`.
-7. Write `$HERDR_ARTIFACTS_DIR/implementation-<n>.md` (`<n>` = the next free number):
+7. **Test review.** When all tasks pass their acceptance, run the loop from `## Test review`: skip it when no
+   tests were written, otherwise review → fix → review until `passed`, at most 3 rounds, then ask the user.
+8. Write `$HERDR_ARTIFACTS_DIR/implementation-<n>.md` (`<n>` = the next free number):
    ```markdown
    # Implementation <n>: <title>
    - **Input:** /absolute/path/plan.md | fix-tasks-<k>.md | free-form request
@@ -71,6 +105,11 @@ how to go on (fix anyway, give more details, go back to planning, or stop).
    - path/a.py (T1)
    ## Tasks
    - T1 done | failed | not started — <one line, tests run and their result>
+   ## Test review
+   - **Rounds:** <r>
+   - **Result:** passed | accepted by the user with open remarks | failed | skipped (no tests written)
+   - **Reviews:** /absolute/path/test-review-<k>.md, ...
+   - **Open remarks:** TR<k> — <one line> (or "none")
    ## Decisions
    - <what — why> (from the writers' reports)
    ## Not done
@@ -78,8 +117,9 @@ how to go on (fix anyway, give more details, go back to planning, or stop).
    ## Needs plan
    - **Reason:** ... **Notes:** ... (only for needs_plan)
    ```
-8. Finish: `"$HERDR_AGENT" done --status <done|needs_plan|failed> --result-file "$HERDR_ARTIFACTS_DIR/implementation-<n>.md"`.
-   `failed` means tasks stayed unfinished after retries; list them under `## Not done`.
+9. Finish: `"$HERDR_AGENT" done --status <done|needs_plan|failed> --result-file "$HERDR_ARTIFACTS_DIR/implementation-<n>.md"`.
+   `failed` means tasks stayed unfinished after retries, or the user chose `failed` after 3 test-review rounds;
+   list the unfinished tasks or the open test-review remarks under `## Not done`.
 
 ## Talking to the user
 

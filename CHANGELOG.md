@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 - 2026-12-04
+
+Integration stays 3.
+
+- New interactive orchestrator **Test Strategy** (kind `test-strategy`, agent `test-strategy-orchestrator`): started by the Planner after the draft plan and before the Critic, it proposes contract, integration or e2e test tasks only where the change crosses modules, writes `test-strategy-<n>.md` and finishes with `proposed` or `not_needed`.
+- New interactive orchestrator **Test Review** (kind `test-review`, agent `test-review-orchestrator`): started by the Implementer after all tasks pass acceptance when tests were written, it statically checks that the tests verify the required behaviour, writes `test-review-<n>.md` and finishes with `passed` or `issues_found`; the Implementer loops review, fix, review up to 3 rounds, then asks the user.
+
 ## 0.3.0 - 2026-12-01
 
 Integration stays 3.

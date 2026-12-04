@@ -525,10 +525,10 @@ Then the orchestrator runs `/verify-loop` on the repo.
 ## 13. T1 orchestrators (0.2.0, integration 3)
 
 **Kinds** (`policy.py`). Orchestrator kinds: `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify`,
-`reproducer` (0.3.0). Leaf
+`reproducer` (0.3.0), `test-strategy`, `test-review` (0.4.0). Leaf
 kinds: `readonly`, `writer`, `worker`, `vault`, `verifier`. The keeper kind is named `vault` (vault-keeper/vault-reviewer and
 `agent-vault:*` infer to it). `legacy` covers the pre-0.2.0 behaviour; `main` is only a parent value. `ALLOWED` maps a parent kind
-to the kinds it may launch; leaf kinds launch nobody; `planner` may launch `research`, `design`, `critic`, `reproducer`, `vault`, `readonly`;
+to the kinds it may launch; leaf kinds launch nobody; `planner` may launch `research`, `design`, `critic`, `test-strategy`, `reproducer`, `vault`, `readonly`; `implementer` may launch `writer`, `reproducer`, `test-review`; `test-strategy` and `test-review` launch `readonly` and `vault`;
 `verify` launches `verifier` and `vault`; `reproducer` launches `readonly`, `verifier` and `vault`. `check_spawn` refuses a forbidden launch with exit 2. Depth limits and `--delegate` still
 govern `main`, `legacy` and `worker` parents.
 
@@ -568,6 +568,29 @@ codes and output excerpts) and `vault`. Like the other orchestrators, the write 
 scratch tests go there too. Result: `reproduction/<slug>.md` (verdict, environment, steps, commands and observed output,
 expected vs actual, a hypothesis of the cause, blockers). `done` statuses: `reproduced`, `not_reproduced`, `cannot_reproduce`
 (blocked: no environment, data or access), with `--path reproduction=<file>`; no format check at `done`.
+
+**Test Strategy** (kind `test-strategy`, agent `test-strategy-orchestrator`, role `test-strategy`, 0.4.0). Started by the
+Planner at its discretion after the draft `plan.md` and before the Critic (skipped for docs-only, config-only or single-module
+internal changes); not by `main`, like the Critic. It launches `readonly` and `vault`. It proposes a test only when the change
+introduces or changes a contract between modules, packages, processes, services, CLIs/hooks or file formats (or a multi-part user
+flow), a failure there would not be caught by either side's unit tests, and the infrastructure exists (or the user consents to
+adding it); cheapest level first (contract < integration < e2e), never blanket coverage. Result: `test-strategy-<n>.md` with
+`## Boundaries`, `## Proposed tasks` (`### S<n> <name>` blocks with the tasks-format fields plus `Level:`, `Covers:` and
+`Why not unit:`), `## Not covered` and `## Notes for the plan`. The Planner owns `plan.md`: it renumbers `S<n>` to `T<n>` and
+merges; the child never edits the plan. `done` statuses: `proposed` (at least one test task), `not_needed`, with
+`--path test_strategy=<file>`; no format check.
+
+**Test Review** (kind `test-review`, agent `test-review-orchestrator`, role `test-review`, 0.4.0). Started by the Implementer after
+all tasks pass acceptance and before `implementation-<n>.md`, only when tests were added or modified (otherwise the Implementer
+records `skipped (no tests written)`). It is static only: it launches `readonly` and `vault`, runs nothing, and judges the tests,
+not the production code. It blocks only with evidence: tautological assertions, the unit under test mocked, expectations copied
+from current output that contradict the requirement, a required behaviour not verified, or a cross-boundary test that does not
+cross its boundary. Overlap with agent-verify-loop: Test Review never reviews production-code correctness, style or performance
+(the verify-loop reviewer's lane) and never runs tests (verify-qa's lane). Result: `test-review-<n>.md` with `## Traceability`,
+`## Remarks` (`### TR<n> blocking | non-blocking - <name>`), from round 2 `## Previous remarks`, and `## Verdict`. `done`
+statuses: `passed`, `issues_found`, with `--path test_review=<file>`; no format check. The Implementer loops review, fix, review for
+at most 3 rounds per run, then asks the user (one more round, accept as is, or finish `failed`); `implementation-<n>.md` gains
+`## Test review` and writer answers gain `## Tests`.
 
 **Compat.** agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind` (`verifier`, `vault`); older versions run as `legacy`.
 

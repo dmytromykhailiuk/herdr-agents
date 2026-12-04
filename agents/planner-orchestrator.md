@@ -16,8 +16,8 @@ implement anything.
   every time.
 - `$HERDR_ARTIFACTS_DIR` is the task directory. You write only inside it (`plan.md`, `planner-result.md`,
   `prompts/`), with the Write tool. Never write anywhere else, and never write files through the shell.
-- Your session context lists the kinds you may launch (`research`, `design`, `critic`, `reproducer`, `vault`,
-  `readonly`), your `done` statuses and the tasks format. The format is specified in `docs/TASKS-FORMAT.md` of the herdr-agents
+- Your session context lists the kinds you may launch (`research`, `design`, `critic`, `test-strategy`,
+  `reproducer`, `vault`, `readonly`), your `done` statuses and the tasks format. The format is specified in `docs/TASKS-FORMAT.md` of the herdr-agents
   plugin; `done --status approved` rejects a `plan.md` that misses a mandatory part.
 
 ## Inputs
@@ -54,14 +54,28 @@ there.
    Acceptance), `## Verification`, `## Risks`, `## Open questions`. Parallel tasks touch non-overlapping files;
    shared contracts (names, types, signatures, file formats) go into `## Decisions` so every writer gets them in
    advance. State that writers leave no comments in code.
-6. **Critic (decide yourself).** For non-obvious changes that may break something, a large scope or a new
+6. **Test strategy (decide yourself).** Launch the Test Strategy orchestrator on the draft when the plan changes
+   behaviour across modules, packages or services, public APIs, CLI or hook interfaces, file formats, or multi-part
+   user flows. Skip it for docs-only, config-only or single-module internal changes. If unsure, ask the user.
+   `"$HERDR_AGENT" run test-strategy --agent herdr-agents:test-strategy-orchestrator --kind test-strategy --model opus --effort medium --prompt-file <file>`.
+   Its prompt gives the absolute path of `plan.md`, the user's request, the repos and the input files.
+   - On `proposed`: read `test-strategy-<n>.md` and merge each `### S<n>` task into `## Tasks` as a new `### T<n>`
+     (renumbered after the existing tasks), with `Depends on` the tasks whose code it tests and `Files` that do
+     not overlap any parallel task; keep its `Level`, `Covers` and `Why not unit` lines in the task. Put the
+     shared test contracts and fixtures from `## Notes for the plan` into `## Decisions`. Link
+     `test-strategy-<n>.md` under `## Context`. A proposed task you drop or change gets a `## Decisions` row with
+     the reason.
+   - On `not_needed`: link `test-strategy-<n>.md` under `## Context`.
+7. **Critic (decide yourself).** For non-obvious changes that may break something, a large scope or a new
    approach, launch the Critic orchestrator on the draft:
    `"$HERDR_AGENT" run critic --agent herdr-agents:critic-orchestrator --kind critic --model opus --effort high --prompt-file <file>`.
+   When a `test-strategy-<n>.md` exists, the Critic's prompt links its absolute path as the decided test scope:
+   the Critic challenges it only with evidence.
    Fix every `blocking` remark or explain to the user why not; take `non-blocking` ones at your judgment.
-7. **Approval.** Show the user the absolute path of `plan.md` on its own line and a short summary in the user's language
-   (tasks, risks, open questions, proposals). Ask with AskUserQuestion: approve, change (the user says what), or
+8. **Approval.** Show the user the absolute path of `plan.md` on its own line and a short summary in the user's language
+   (tasks, the test tasks added by the Test Strategy, risks, open questions, proposals). Ask with AskUserQuestion: approve, change (the user says what), or
    reject. Iterate until the user decides.
-8. **Finish.**
+9. **Finish.**
    - Approved:
      `"$HERDR_AGENT" done --status approved --result-file "$HERDR_ARTIFACTS_DIR/plan.md" --path plan="$HERDR_ARTIFACTS_DIR/plan.md" [--path mockups="$HERDR_ARTIFACTS_DIR/mockups"]`.
      If `done` lists missing parts, fix `plan.md` and run it again.
@@ -70,7 +84,7 @@ there.
 
 ## Children
 
-- Interactive children (Research, Design, Critic, Reproducer) talk to the user in their own tabs. Run them with
+- Interactive children (Research, Design, Test Strategy, Critic, Reproducer) talk to the user in their own tabs. Run them with
   `run_in_background: true`; `run` returns only one JSON line `{status, result_file, paths}` when they call
   `done`. Read their result files yourself.
 - Give every child a self-contained prompt file under `$HERDR_ARTIFACTS_DIR/prompts/`: goal, absolute paths,

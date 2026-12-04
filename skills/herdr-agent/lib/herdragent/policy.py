@@ -4,24 +4,28 @@ from .core import EXIT_USAGE, CliError
 
 TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, REPRODUCER, IMPLEMENTER, VERIFY = (
     "triage", "research", "planner", "design", "critic", "reproducer", "implementer", "verify")
+TEST_STRATEGY, TEST_REVIEW = "test-strategy", "test-review"
 READONLY, WRITER, WORKER, VAULT, VERIFIER = "readonly", "writer", "worker", "vault", "verifier"
 LEGACY = "legacy"
 MAIN = "main"
 
-ORCHESTRATOR_KINDS = (TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, REPRODUCER, IMPLEMENTER, VERIFY)
+ORCHESTRATOR_KINDS = (TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, REPRODUCER, IMPLEMENTER, VERIFY,
+                     TEST_STRATEGY, TEST_REVIEW)
 LEAF_KINDS = (READONLY, WRITER, WORKER, VAULT, VERIFIER)
 ALL_KINDS = ORCHESTRATOR_KINDS + LEAF_KINDS + (LEGACY,)
 
 ALLOWED = {
     MAIN: (WORKER, READONLY, VAULT, VERIFIER, TRIAGE, RESEARCH, PLANNER, DESIGN, REPRODUCER, IMPLEMENTER, VERIFY,
            LEGACY),
-    PLANNER: (RESEARCH, DESIGN, CRITIC, REPRODUCER, VAULT, READONLY),
+    PLANNER: (RESEARCH, DESIGN, CRITIC, TEST_STRATEGY, REPRODUCER, VAULT, READONLY),
     TRIAGE: (READONLY, VAULT),
     RESEARCH: (READONLY, VAULT, REPRODUCER),
     DESIGN: (READONLY, VAULT),
     CRITIC: (READONLY, VAULT),
     REPRODUCER: (READONLY, VAULT, VERIFIER),
-    IMPLEMENTER: (WRITER, REPRODUCER),
+    IMPLEMENTER: (WRITER, REPRODUCER, TEST_REVIEW),
+    TEST_STRATEGY: (READONLY, VAULT),
+    TEST_REVIEW: (READONLY, VAULT),
     VERIFY: (VERIFIER, VAULT),
     LEGACY: (READONLY,),
 }
@@ -35,6 +39,8 @@ DONE_STATUSES = {
     REPRODUCER: ("reproduced", "not_reproduced", "cannot_reproduce"),
     IMPLEMENTER: ("done", "needs_plan", "failed"),
     VERIFY: ("passed", "fixes_needed", "declined"),
+    TEST_STRATEGY: ("proposed", "not_needed"),
+    TEST_REVIEW: ("passed", "issues_found"),
 }
 DEFAULT_DONE_STATUSES = ("done",)
 FORMAT_CHECKED_STATUSES = ("approved", "fixes_needed")
@@ -48,6 +54,8 @@ AGENT_KINDS = {
     "reproducer-orchestrator": REPRODUCER,
     "implementer-orchestrator": IMPLEMENTER,
     "verify-orchestrator": VERIFY,
+    "test-strategy-orchestrator": TEST_STRATEGY,
+    "test-review-orchestrator": TEST_REVIEW,
 }
 PLUGIN_PREFIX = "herdr-agents:"
 READONLY_ROLES = ("explore", "plan")

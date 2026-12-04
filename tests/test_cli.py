@@ -202,7 +202,12 @@ class KindGateTest(CliTestCase):
     def test_allow_list_rejections(self):
         for parent, args, needle in (
                 ("planner", ("planner", "--kind", "planner"),
-                 "planner may not launch planner (allowed: research, design, critic, reproducer, vault, readonly)"),
+                 "planner may not launch planner "
+                 "(allowed: research, design, critic, test-strategy, reproducer, vault, readonly)"),
+                ("implementer", ("ts", "--kind", "test-strategy"), "implementer may not launch test-strategy"),
+                ("planner", ("tr", "--kind", "test-review"), "planner may not launch test-review"),
+                ("test-review", ("v", "--kind", "verifier"), "test-review may not launch verifier"),
+                ("test-review", ("w", "--kind", "writer"), "test-review may not launch writer"),
                 ("implementer", ("explore",), "implementer may not launch readonly"),
                 ("writer", ("explore",), "writer may not launch readonly (allowed: none)"),
                 ("verify", ("w", "--kind", "writer"), "verify may not launch writer"),
@@ -219,6 +224,10 @@ class KindGateTest(CliTestCase):
         r = self.run_cli("spawn", "w", "--kind", "writer", "--prompt", "x", env=self.henv)
         self.assertEqual(r.returncode, 2)
         self.assertIn("main may not launch writer", r.stderr)
+        for kind in ("test-strategy", "test-review"):
+            r = self.run_cli("spawn", "t", "--kind", kind, "--prompt", "x", env=self.henv)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn(f"main may not launch {kind}", r.stderr)
 
     def test_kind_graph_ignores_numeric_depth(self):
         r = self.run_cli("spawn", "explore", "--kind", "readonly", "--prompt", "x",
@@ -230,6 +239,19 @@ class KindGateTest(CliTestCase):
         start = [c for c in self.fake_calls() if c[:2] == ["agent", "start"]][-1]
         self.assertNotIn("--disallowedTools", start)
         self.assertEqual(self.meta(aid)["parent_agent_id"], "implementer-aaaaaa")
+
+    def test_planner_launches_test_strategy(self):
+        r = self.run_cli("spawn", "ts", "--kind", "test-strategy", "--prompt", "x", env=self.agent_env("planner"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        meta = self.meta(r.stdout.strip())
+        self.assertEqual((meta["kind"], meta["parent_agent_id"]), ("test-strategy", "planner-aaaaaa"))
+
+    def test_implementer_launches_test_review(self):
+        r = self.run_cli("spawn", "tr", "--kind", "test-review", "--prompt", "x",
+                         env=self.agent_env("implementer"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        meta = self.meta(r.stdout.strip())
+        self.assertEqual((meta["kind"], meta["parent_agent_id"]), ("test-review", "implementer-aaaaaa"))
 
     def test_reproducer_launches_verifier(self):
         r = self.run_cli("spawn", "repro-run", "--kind", "verifier", "--prompt", "x",

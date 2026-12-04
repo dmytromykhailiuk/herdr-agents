@@ -64,7 +64,7 @@ Every agent has a kind. Who may launch whom is decided by the kind graph, not by
 
 | kind | what it is |
 |---|---|
-| `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify`, `reproducer` | specialized orchestrators: interactive, never edit project files, write only inside `HERDR_ARTIFACTS_DIR` (a hook enforces it) |
+| `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify`, `reproducer`, `test-strategy`, `test-review` | specialized orchestrators: interactive, never edit project files, write only inside `HERDR_ARTIFACTS_DIR` (a hook enforces it) |
 | `readonly` | read-only research (the `explore`/`plan` roles, `--read-only`) |
 | `writer` | edits project files; only the Implementer launches writers; writers delegate to nobody |
 | `worker` | an ordinary agent (commands, lookups); with an explicit `--kind worker`, Edit, Write and NotebookEdit are disabled; without `--kind` it keeps them, as in 0.1.2 |
@@ -76,11 +76,12 @@ Knowledge-base keeper agents get their own leaf kind automatically from their ro
 | parent | may launch |
 |---|---|
 | main session | `worker`, `readonly`, `verifier`, `legacy`, `triage`, `research`, `planner`, `design`, `implementer`, `verify`, `reproducer`, keeper agents |
-| `planner` | `research`, `design`, `critic`, `reproducer`, `readonly`, keeper agents |
+| `planner` | `research`, `design`, `critic`, `test-strategy`, `reproducer`, `readonly`, keeper agents |
 | `research` | `readonly`, `reproducer`, keeper agents |
 | `triage`, `design`, `critic` | `readonly`, keeper agents |
-| `implementer` | `writer`, `reproducer` |
+| `implementer` | `writer`, `reproducer`, `test-review` |
 | `reproducer` | `readonly`, `verifier`, keeper agents |
+| `test-strategy`, `test-review` | `readonly`, keeper agents |
 | `verify` | `verifier`, keeper agents |
 | `legacy` | `readonly` |
 | leaf kinds | nobody |
@@ -121,6 +122,8 @@ Orchestrator kinds are interactive automatically; `--interactive` makes any othe
 | `implementer` | `done`, `needs_plan`, `failed` |
 | `verify` | `passed`, `fixes_needed`, `declined` |
 | `reproducer` | `reproduced`, `not_reproduced`, `cannot_reproduce` (blocked: no environment, data or access) |
+| `test-strategy` | `proposed`, `not_needed` |
+| `test-review` | `passed`, `issues_found` |
 | other interactive agents | `done` |
 
 Run interactive agents with `run_in_background: true` and no timeout (`--timeout` defaults to 0): they wait for the
@@ -136,7 +139,7 @@ Results of orchestrators live in a stable task directory that survives the tabs 
   gets the same slug. Descendants inherit `HERDR_ARTIFACTS_DIR` from their parent.
 - `$HA artifacts [--task SLUG]` prints the directory (creating it when needed).
 - Inside it: `triage.md`, `research/<slug>.md`, `plan.md`, `mockups/`, `critic-<n>.md`, `implementation-<n>.md`,
-  `verify-<n>.md`, `fix-tasks-<n>.md`, `reproduction/<slug>.md`, `prompts/`.
+  `verify-<n>.md`, `fix-tasks-<n>.md`, `reproduction/<slug>.md`, `test-strategy-<n>.md`, `test-review-<n>.md`, `prompts/`.
 
 ## Plan mode
 
@@ -160,6 +163,24 @@ Implementer may start it (background, wait for `done`):
 `$HA run reproduce --agent herdr-agents:reproducer-orchestrator --kind reproducer --model opus --effort medium --prompt-file <file>`.
 It writes `reproduction/<slug>.md` (verdict, environment, steps, commands and output, expected vs actual) and
 finishes with `reproduced`, `not_reproduced` or `cannot_reproduce`, passing the file as `--path reproduction=…`.
+
+## Test Strategy and Test Review
+
+Two read-only orchestrators handle tests. Neither is started by main.
+
+- **Test Strategy** is started by the Planner at its discretion, after the draft `plan.md` and before the Critic
+  (skipped for docs-only, config-only or single-module changes):
+  `$HA run test-strategy --agent herdr-agents:test-strategy-orchestrator --kind test-strategy --model opus --effort medium --prompt-file <file>`.
+  It proposes contract, integration or e2e test tasks only where the change crosses modules, writes
+  `test-strategy-<n>.md` (tasks as `S<n>` blocks, which the Planner merges into `plan.md` as `T<n>`) and finishes
+  with `proposed` (at least one test task) or `not_needed`, passing the file as `--path test_strategy=…`.
+- **Test Review** is started by the Implementer after all tasks pass acceptance and before `implementation-<n>.md`,
+  only when tests were added or modified:
+  `$HA run test-review --agent herdr-agents:test-review-orchestrator --kind test-review --model opus --effort medium --prompt-file <file>`.
+  It checks statically (it runs nothing) that the tests verify the required behaviour, not just the written code,
+  writes `test-review-<n>.md` (traceability, remarks marked blocking or non-blocking, verdict) and finishes with
+  `passed` or `issues_found`, passing the file as `--path test_review=…`. The Implementer loops review, fix, review
+  for at most 3 rounds, then asks the user.
 
 ## Run agents in parallel
 

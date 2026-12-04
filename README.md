@@ -213,11 +213,14 @@ background when Herdr runs it and always exits 0.
 
 ### Orchestrator kinds (0.2.0)
 
-Inside Herdr, main routes work to eight orchestrator agents (`triage`, `research`, `planner`, `design`, `critic`, `implementer`,
-`verify`, `reproducer`), each started with `--agent herdr-agents:<name> --kind <kind>`. The Reproducer
+Inside Herdr, main routes work to ten orchestrator agents (`triage`, `research`, `planner`, `design`, `critic`, `implementer`,
+`verify`, `reproducer`, `test-strategy`, `test-review`), each started with `--agent herdr-agents:<name> --kind <kind>`. The Reproducer
 (`reproducer-orchestrator`) reproduces a reported bug without fixing it: main, the Planner, Research and the Implementer may
 start it; it reads code through `readonly` agents, runs the repro through `verifier` agents that never change tracked files,
-writes `reproduction/<slug>.md` and ends with `reproduced`, `not_reproduced` or `cannot_reproduce` (blocked). An allow-list decides who may launch whom (`run`/`spawn`
+writes `reproduction/<slug>.md` and ends with `reproduced`, `not_reproduced` or `cannot_reproduce` (blocked). Test Strategy
+(`test-strategy-orchestrator`, started by the Planner before the Critic) proposes contract, integration or e2e test tasks only where a
+change crosses modules and ends with `proposed` or `not_needed`. Test Review (`test-review-orchestrator`, started by the Implementer
+when tests were written) statically checks that the tests verify the required behaviour and ends with `passed` or `issues_found`. An allow-list decides who may launch whom (`run`/`spawn`
 `--kind`, leaf kinds `readonly`, `writer`, `worker`, `vault`, `verifier`). Orchestrators run interactively (`--interactive`), end
 with `herdr-agent done --status <s> --result-file <f>`, keep their files in `.agent-session/<session>/<task>/`
 (`--task SLUG`, `herdr-agent artifacts`) and may write only there: the write guard does not cover writes through Bash. Focus follows

@@ -23,12 +23,16 @@ of problems, and an empty list means the file is valid.
   research/<id>.md
   plan.md
   mockups/
+  test-strategy-<n>.md
   critic-<n>.md
   implementation-<n>.md
+  test-review-<n>.md
   verify-<n>.md
   fix-tasks-<n>.md
 ```
 
+- Tasks proposed in `test-strategy-<n>.md` are `S<n>` blocks with the same task fields; the Planner merges them into
+  `plan.md` as `T<n>`.
 - `<root_session_id>` is `HERDR_ROOT_SESSION_ID` (the main session); `<task-slug>` is lowercase
   `[a-z0-9-]`, at most 60 characters.
 - `.agent-session/` is appended once to `.git/info/exclude` (never to a tracked `.gitignore`), so nothing
