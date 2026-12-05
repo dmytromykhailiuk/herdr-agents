@@ -10,7 +10,7 @@ from herdragent.core import EXIT_USAGE, CliError  # noqa: E402
 
 EXPECTED = {
     "main": {"worker", "readonly", "vault", "verifier", "triage", "research", "planner", "design",
-             "reproducer", "implementer", "verify", "legacy"},
+             "reproducer", "implementer", "verify", "review", "legacy"},
     "planner": {"research", "design", "critic", "test-strategy", "reproducer", "vault", "readonly"},
     "triage": {"readonly", "vault"},
     "research": {"readonly", "vault", "reproducer"},
@@ -21,6 +21,7 @@ EXPECTED = {
     "test-strategy": {"readonly", "vault"},
     "test-review": {"readonly", "vault"},
     "verify": {"verifier", "vault"},
+    "review": {"readonly", "vault"},
     "legacy": {"readonly"},
     "readonly": set(), "writer": set(), "worker": set(), "vault": set(), "verifier": set(),
 }
@@ -30,7 +31,7 @@ class KindsTest(unittest.TestCase):
     def test_kind_sets(self):
         self.assertEqual(policy.ORCHESTRATOR_KINDS,
                          ("triage", "research", "planner", "design", "critic", "reproducer", "implementer",
-                          "verify", "test-strategy", "test-review"))
+                          "verify", "test-strategy", "test-review", "review"))
         self.assertEqual(policy.LEAF_KINDS, ("readonly", "writer", "worker", "vault", "verifier"))
         self.assertEqual(set(policy.ALL_KINDS), set(policy.ORCHESTRATOR_KINDS) | set(policy.LEAF_KINDS) | {"legacy"})
         self.assertNotIn("main", policy.ALL_KINDS)
@@ -43,6 +44,7 @@ class KindsTest(unittest.TestCase):
             "implementer": ("done", "needs_plan", "failed"),
             "verify": ("passed", "fixes_needed", "declined"),
             "test-strategy": ("proposed", "not_needed"), "test-review": ("passed", "issues_found"),
+            "review": ("approved", "fixes_needed", "needs_plan", "cancelled"),
         })
         self.assertEqual(set(policy.DONE_STATUSES), set(policy.ORCHESTRATOR_KINDS))
         self.assertEqual(policy.done_statuses("worker"), ("done",))
@@ -120,6 +122,7 @@ class InferKindTest(unittest.TestCase):
             "herdr-agents:reproducer-orchestrator": "reproducer", "reproducer-orchestrator": "reproducer",
             "herdr-agents:test-strategy-orchestrator": "test-strategy",
             "test-review-orchestrator": "test-review",
+            "herdr-agents:review-orchestrator": "review", "review-orchestrator": "review",
         }
         for agent, kind in cases.items():
             self.assertEqual(policy.infer_kind(agent=agent, read_only=True), kind, agent)

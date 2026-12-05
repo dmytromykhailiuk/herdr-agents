@@ -264,24 +264,35 @@ def transcript_path(pane, sid):
     return os.path.join(os.path.expanduser(config), "projects", "-fake", f"{sid}.jsonl")
 
 
+def iso_now():
+    now = time.time_ns()
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now // 10**9)) + f".{now // 10**6 % 1000:03d}Z"
+
+
+def append_transcript(pane, entry):
+    sid = (pane.get("agent_session") or {}).get("value", "")
+    tpath = transcript_path(pane, sid)
+    os.makedirs(os.path.dirname(tpath), exist_ok=True)
+    with open(tpath, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+    return tpath
+
+
 def run_stop_hook(state, pane, text):
     argv = pane.get("process_argv") or []
     settings_path = claude_arg(argv, "--settings")
     sid = (pane.get("agent_session") or {}).get("value", "")
     n_prompts = pane.get("prompts", 0)
     message = f"RESULT: {text}"
-    tpath = transcript_path(pane, sid)
-    entry = {"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+    entry = {"type": "assistant", "timestamp": iso_now(),
              "message": {"role": "assistant", "model": "fake", "content": [{"type": "text", "text": message}]}}
     if state["api_error_first_turn"] and n_prompts == 1:
         message = "API Error: 529 overloaded"
         entry = {"type": "assistant", "isApiErrorMessage": True,
-                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                 "timestamp": iso_now(),
                  "message": {"role": "assistant", "model": "<synthetic>",
                              "content": [{"type": "text", "text": message}]}}
-    os.makedirs(os.path.dirname(tpath), exist_ok=True)
-    with open(tpath, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry) + "\n")
+    tpath = append_transcript(pane, entry)
     if not settings_path or not os.path.exists(settings_path):
         return
     with open(settings_path, encoding="utf-8") as f:
@@ -466,6 +477,8 @@ def submit_prompt(state, pane, text):
     pane["prompts"] = pane.get("prompts", 0) + 1
     pane["last_prompt"] = text
     pane["revision"] += 1
+    append_transcript(pane, {"type": "user", "timestamp": iso_now(),
+                             "message": {"role": "user", "content": text}})
     if state["auto_result"]:
         pane["agent_status"] = "working"
         save(state)

@@ -11,7 +11,7 @@ DEFAULT_MODELS = {"explore": "haiku", "plan": "opus"}
 PROMPT_MAX_AGE_S = 7 * 24 * 3600
 
 ALLOWED_SUBCOMMANDS = frozenset(("run", "spawn", "wait", "send", "status", "result", "list", "screen", "close", "gc",
-                                 "path", "version", "done", "artifacts"))
+                                 "path", "version", "done", "artifacts", "review"))
 PLAN_MODE_READ = frozenset(("wait", "status", "result", "list", "screen", "path", "version"))
 PLAN_MODE_KINDS = frozenset(("planner", "research"))
 WRITE_TOOLS = frozenset(("Edit", "Write", "MultiEdit", "NotebookEdit"))
@@ -280,6 +280,65 @@ def gc_allowed(args):
     return not ns.artifacts or ns.dry_run
 
 
+ARTIFACTS_VAR_RE = re.compile(r"^\$(?:HERDR_ARTIFACTS_DIR|\{HERDR_ARTIFACTS_DIR\})(?=/)")
+
+
+def review_option_values(args, name):
+    values = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == name:
+            if i + 1 >= len(args):
+                return None
+            values.append(args[i + 1])
+            i += 2
+            continue
+        if a.startswith(name + "="):
+            values.append(a[len(name) + 1:])
+        i += 1
+    return values
+
+
+def review_out_value(args):
+    values = review_option_values(args, "--out")
+    return values[0] if values and len(values) == 1 else None
+
+
+def review_repo_inside_cwd(args, cwd):
+    repos = review_option_values(args, "--repo")
+    if repos is None:
+        return False
+    if not repos:
+        return True
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return False
+    from ..artifacts import is_inside
+    for repo in repos:
+        if not repo or "$" in repo or repo.startswith(("~", "-")):
+            return False
+        if not is_inside(os.path.join(cwd, repo), cwd):
+            return False
+    return True
+
+
+def review_allowed(args, env, cwd=None):
+    root = artifacts_root(env)
+    value = review_out_value(args)
+    if root is None or not value:
+        return False
+    value = ARTIFACTS_VAR_RE.sub(lambda _m: env.get("HERDR_ARTIFACTS_DIR", ""), value, count=1)
+    if "$" in value or not value.startswith("/") or ".." in value.split("/"):
+        return False
+    from ..artifacts import is_inside
+    if not (is_inside(os.path.abspath(os.path.expanduser(value)), root) and is_inside(value, root)):
+        return False
+    expose = review_option_values(args, "--expose")
+    if expose is None or any(v != "off" for v in expose):
+        return False
+    return review_repo_inside_cwd(args, cwd)
+
+
 def bash_allowed(payload, env):
     if core.env_off("HERDR_AGENTS_AUTO_ALLOW", env=env):
         return False
@@ -303,6 +362,8 @@ def bash_allowed(payload, env):
     if sub not in ALLOWED_SUBCOMMANDS:
         return False
     if sub == "gc" and not gc_allowed(argv[2:]):
+        return False
+    if sub == "review" and not review_allowed(argv[2:], env, payload.get("cwd")):
         return False
     if payload.get("permission_mode") == "plan":
         return plan_mode_allows(sub, argv[2:])

@@ -133,7 +133,7 @@ class ContextSizeTest(unittest.TestCase):
         plan_end = text.index("\n## ", text.index("## Plan mode") + 1)
         self.assertLess(plan_end, context.PREVIEW_CHARS)
         for needle in ("Research, never a plain explore", "Planner", "ExitPlanMode", "shift+tab",
-                       context.PLAN_APPROVED_LINE):
+                       context.PLAN_APPROVED_LINE, "| Review |"):
             self.assertIn(needle, preview)
 
     def test_core_keeps_safety_rules(self):

@@ -286,6 +286,7 @@ class SessionStartKindTest(IsolatedTestCase):
     def test_format_named_only_for_checked_statuses(self):
         self.assertIn("TASKS-FORMAT.md", self.start(self.kind_env("planner")))
         self.assertIn("TASKS-FORMAT.md", self.start(self.kind_env("verify")))
+        self.assertIn("TASKS-FORMAT.md", self.start(self.kind_env("review")))
         self.assertNotIn("TASKS-FORMAT.md", self.start(self.kind_env("design")))
         self.assertNotIn("TASKS-FORMAT.md", self.start(self.kind_env("implementer")))
         self.assertNotIn("TASKS-FORMAT.md", self.start(self.kind_env("reproducer")))
@@ -309,6 +310,14 @@ class SessionStartKindTest(IsolatedTestCase):
         self.assertIn(" done --status <passed|issues_found>", text)
         self.assertIn("You may launch only these kinds: readonly, vault.", text)
         self.assertIn("Write guard: Edit and Write work only inside the artifacts directory", text)
+
+    def test_review_context(self):
+        text = self.start(self.kind_env("review"), agent_type="herdr-agents:review-orchestrator")
+        self.assertIn("# herdr-agents: review orchestrator", text)
+        self.assertIn(" done --status <approved|fixes_needed|needs_plan|cancelled>", text)
+        self.assertIn("You may launch only these kinds: readonly, vault.", text)
+        self.assertIn("Write guard: Edit and Write work only inside the artifacts directory", text)
+        self.assertIn("TASKS-FORMAT.md", text)
 
     def test_orchestrator_off_still_injects_kind_context(self):
         self.assertIsNotNone(self.start(self.kind_env("planner", CLAUDE_ORCHESTRATOR="off")))

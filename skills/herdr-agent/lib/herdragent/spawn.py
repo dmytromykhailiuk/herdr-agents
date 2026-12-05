@@ -326,11 +326,31 @@ def send_prompt(meta, prompt):
         save_meta(meta)
         return meta, "error", {"error": str(e), "hint":
                 f"delivery is uncertain: inspect with `{cli_ref()} screen {meta['id']}` before re-sending"}
-    ensure_submitted(meta, prompt)
+    if ensure_submitted(meta, prompt) == "undelivered":
+        meta.update(status="error", error="prompt was not delivered")
+        save_meta(meta)
+        return meta, "error", {"error": "prompt was not delivered", "hint":
+                f"the agent stayed idle with an empty input box; re-send with "
+                f"`{cli_ref()} send {meta['id']} --prompt-file {shlex.quote(prompt_file_for(meta, prompt))}`"}
     return meta, "working", {}
 
 
+def prompt_file_for(meta, prompt):
+    d = agent_dir(meta["id"])
+    path = os.path.join(d, "prompt.md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == prompt:
+                return path
+    except OSError:
+        pass
+    path = os.path.join(d, "undelivered-prompt.md")
+    core.atomic_write(path, prompt)
+    return path
+
+
 SUBMIT_DELAYS = (2, 3, 5, 8, 12)
+RESEND_ATTEMPTS = 2
 SUBMIT_POLL = 0.5
 SCREEN_LINES = 200
 RULE_CHARS = {"─", "━", "-"}
@@ -344,6 +364,14 @@ def submit_delays():
         return tuple(float(x) for x in raw.split(",") if x.strip())
     except ValueError:
         return SUBMIT_DELAYS
+
+
+def resend_attempts():
+    raw = os.environ.get("HERDR_AGENT_RESEND_ATTEMPTS", "").strip()
+    try:
+        return max(0, int(raw)) if raw else RESEND_ATTEMPTS
+    except ValueError:
+        return RESEND_ATTEMPTS
 
 
 def input_box(snapshot):
@@ -408,30 +436,65 @@ def turn_started(meta, since):
     return transcript_has_user_turn(meta, since)
 
 
-def ensure_submitted(meta, prompt, delays=None):
-    """Press Enter if the prompt was typed but never submitted.
+def ensure_submitted(meta, prompt, delays=None, attempts=None):
+    """Make sure the prompt starts a turn; return "submitted" or "undelivered".
 
     `herdr agent prompt` pastes the text and presses Enter. When the TUI does not see the
     burst as a bracketed paste, it is taken as typed text and the trailing Enter is lost,
     leaving the prompt unsent in the input box. Submission is confirmed by agent state
     (not idle, a result, or a user entry in the transcript); while none shows up, press
     Enter with backoff, only if the input box still holds our text and never while the
-    agent is blocked on a dialog (the user decides there)."""
+    agent is blocked on a dialog (the user decides there). When the text never reached the
+    box at all (still idle, empty box, no user entry), re-send it a few times; a prompt that
+    is still lost after that is reported as undelivered instead of being waited on forever."""
     delays = submit_delays() if delays is None else delays
+    attempts = resend_attempts() if attempts is None else attempts
+    if attempts == 0:
+        press_enter_until_started(meta, prompt, delays)
+        return "submitted"
+    for resend in range(1, attempts + 2):
+        if press_enter_until_started(meta, prompt, delays) or not prompt_lost(meta):
+            return "submitted"
+        if resend > attempts:
+            log(f"{meta['id']}: prompt was not delivered")
+            return "undelivered"
+        log(f"{meta['id']}: prompt was lost, re-sending ({resend}/{attempts})")
+        meta["last_prompt_at_ns"] = time.time_ns()
+        save_meta(meta)
+        try:
+            herdr("agent", "prompt", meta["id"], prompt, timeout=60)
+        except HerdrError as e:
+            log(f"{meta['id']}: re-send failed: {e}")
+            return "undelivered"
+
+
+def press_enter_until_started(meta, prompt, delays):
+    """True when the turn started or the outcome is out of our hands; False when every
+    delay passed with no sign of the turn."""
     since = meta.get("last_prompt_at_ns", 0)
     for attempt, delay in enumerate(delays, 1):
         deadline = time.monotonic() + delay
         while time.monotonic() < deadline:
             time.sleep(min(SUBMIT_POLL, max(0.0, deadline - time.monotonic())) or 0.01)
             if turn_started(meta, since):
-                return
+                return True
         if not prompt_pending(input_box(screen(meta, lines=SCREEN_LINES)), prompt):
             continue
         if (agent_info(meta["id"]) or {}).get("agent_status") != "idle":
-            return
+            return True
         log(f"{meta['id']}: prompt still in the input box, pressing Enter ({attempt}/{len(delays)})")
         try:
             herdr("agent", "send-keys", meta["id"], "enter", timeout=15)
         except HerdrError as e:
             log(f"{meta['id']}: send-keys failed: {e}")
-            return
+            return True
+    return turn_started(meta, since)
+
+
+def prompt_lost(meta):
+    if turn_started(meta, meta.get("last_prompt_at_ns", 0)):
+        return False
+    if (agent_info(meta["id"]) or {}).get("agent_status") != "idle":
+        return False
+    box = input_box(screen(meta, lines=SCREEN_LINES))
+    return not box.strip().lstrip("❯>").strip()

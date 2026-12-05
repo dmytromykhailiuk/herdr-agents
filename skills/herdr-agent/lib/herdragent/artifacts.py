@@ -16,6 +16,7 @@ PLAN, FIX_TASKS = "plan", "fix-tasks"
 FORMAT_FOR = {
     ("planner", "approved"): PLAN,
     ("verify", "fixes_needed"): FIX_TASKS,
+    ("review", "fixes_needed"): FIX_TASKS,
 }
 
 SECTIONS = {

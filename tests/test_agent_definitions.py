@@ -132,6 +132,23 @@ class OrchestratorRoutingTest(unittest.TestCase):
                        "Never re-ask the user", "ExitPlanMode", "`5`", "`7`"):
             self.assertIn(needle, self.text)
 
+    def test_review_routing_and_cycle(self):
+        text = self.text
+        plan_mode = text.index("## Plan mode")
+        row = next(line for line in text.splitlines() if "рев'ю" in line and line.startswith("|"))
+        self.assertTrue(row.rstrip().endswith("| Review |"), row)
+        self.assertLess(text.index(row), plan_mode)
+        self.assertIn("Verify/Review `fixes_needed`", text)
+        self.assertIn("Review starts only when the user asks for a code review, never by itself after Verify", text)
+        self.assertIn("`needs_plan`: Planner\n  with `review-<n>.md`", text)
+        cycle = text[text.index("- Review (only on the user's request)"):]
+        cycle = cycle[:cycle.index("\n- Reproducer:")]
+        cycle = " ".join(cycle.split())
+        for needle in ("`fixes_needed` start a new Implementer with `fix-tasks-<n>.md`", "first-check Verify",
+                       "`review-<n>.md`", "no earlier `verify-<n>.md`", "Verify must run",
+                       "`needs_plan` start the Planner with `review-<n>.md`"):
+            self.assertIn(needle, cycle)
+
 
 class SharedPluginTextTest(unittest.TestCase):
     CYRILLIC = re.compile("[\u0400-\u04ff]")

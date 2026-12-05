@@ -64,7 +64,7 @@ Every agent has a kind. Who may launch whom is decided by the kind graph, not by
 
 | kind | what it is |
 |---|---|
-| `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify`, `reproducer`, `test-strategy`, `test-review` | specialized orchestrators: interactive, never edit project files, write only inside `HERDR_ARTIFACTS_DIR` (a hook enforces it) |
+| `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify`, `reproducer`, `test-strategy`, `test-review`, `review` | specialized orchestrators: interactive, never edit project files, write only inside `HERDR_ARTIFACTS_DIR` (a hook enforces it) |
 | `readonly` | read-only research (the `explore`/`plan` roles, `--read-only`) |
 | `writer` | edits project files; only the Implementer launches writers; writers delegate to nobody |
 | `worker` | an ordinary agent (commands, lookups); with an explicit `--kind worker`, Edit, Write and NotebookEdit are disabled; without `--kind` it keeps them, as in 0.1.2 |
@@ -75,13 +75,13 @@ Knowledge-base keeper agents get their own leaf kind automatically from their ro
 
 | parent | may launch |
 |---|---|
-| main session | `worker`, `readonly`, `verifier`, `legacy`, `triage`, `research`, `planner`, `design`, `implementer`, `verify`, `reproducer`, keeper agents |
+| main session | `worker`, `readonly`, `verifier`, `legacy`, `triage`, `research`, `planner`, `design`, `implementer`, `verify`, `reproducer`, `review`, keeper agents |
 | `planner` | `research`, `design`, `critic`, `test-strategy`, `reproducer`, `readonly`, keeper agents |
 | `research` | `readonly`, `reproducer`, keeper agents |
 | `triage`, `design`, `critic` | `readonly`, keeper agents |
 | `implementer` | `writer`, `reproducer`, `test-review` |
 | `reproducer` | `readonly`, `verifier`, keeper agents |
-| `test-strategy`, `test-review` | `readonly`, keeper agents |
+| `test-strategy`, `test-review`, `review` | `readonly`, keeper agents |
 | `verify` | `verifier`, keeper agents |
 | `legacy` | `readonly` |
 | leaf kinds | nobody |
@@ -107,7 +107,7 @@ Orchestrator kinds are interactive automatically; `--interactive` makes any othe
 - The agent finishes only with
   `$HA done --status STATUS --result-file ABS [--path NAME=ABS]...`. The status must be one of its kind's
   statuses, the result file must exist, be absolute and lie outside the herdr-agents state directory. For
-  `planner`/`approved` and `verify`/`fixes_needed` the file must follow the tasks format (`docs/TASKS-FORMAT.md`
+  `planner`/`approved`, `verify`/`fixes_needed` and `review`/`fixes_needed` the file must follow the tasks format (`docs/TASKS-FORMAT.md`
   in the plugin); `done` lists the missing parts otherwise.
 - The parent's `run` (or `wait`, `send --wait`) then prints exactly one JSON line
   `{"status": …, "result_file": …, "paths": {…}}` and never the file's contents, closes the agent's descendants and
@@ -124,6 +124,7 @@ Orchestrator kinds are interactive automatically; `--interactive` makes any othe
 | `reproducer` | `reproduced`, `not_reproduced`, `cannot_reproduce` (blocked: no environment, data or access) |
 | `test-strategy` | `proposed`, `not_needed` |
 | `test-review` | `passed`, `issues_found` |
+| `review` | `approved`, `fixes_needed`, `needs_plan`, `cancelled` |
 | other interactive agents | `done` |
 
 Run interactive agents with `run_in_background: true` and no timeout (`--timeout` defaults to 0): they wait for the
@@ -139,7 +140,7 @@ Results of orchestrators live in a stable task directory that survives the tabs 
   gets the same slug. Descendants inherit `HERDR_ARTIFACTS_DIR` from their parent.
 - `$HA artifacts [--task SLUG]` prints the directory (creating it when needed).
 - Inside it: `triage.md`, `research/<slug>.md`, `plan.md`, `mockups/`, `critic-<n>.md`, `implementation-<n>.md`,
-  `verify-<n>.md`, `fix-tasks-<n>.md`, `reproduction/<slug>.md`, `test-strategy-<n>.md`, `test-review-<n>.md`, `prompts/`.
+  `verify-<n>.md`, `review-<n>.md`, `review-<n>.json`, `fix-tasks-<n>.md`, `reproduction/<slug>.md`, `test-strategy-<n>.md`, `test-review-<n>.md`, `prompts/`.
 
 ## Plan mode
 
@@ -181,6 +182,24 @@ Two read-only orchestrators handle tests. Neither is started by main.
   writes `test-review-<n>.md` (traceability, remarks marked blocking or non-blocking, verdict) and finishes with
   `passed` or `issues_found`, passing the file as `--path test_review=…`. The Implementer loops review, fix, review
   for at most 3 rounds, then asks the user.
+
+## Review
+
+The Review orchestrator serves a GitHub-PR-style code review page for the working-tree changes. Main starts it only when
+the user asks for a code review (never by itself after Verify):
+`$HA run review --agent herdr-agents:review-orchestrator --kind review --model opus --effort medium --prompt-file <file>`.
+It runs `$HA review serve --repo <abs> --out <dir>/review-<n>.json` in the background, prints the local and the
+tailnet URL (the phone opens the latter through Tailscale), waits for the user's Submit and finishes with
+`approved`, `fixes_needed` (`fix-tasks-<n>.md` as the result file), `needs_plan` or `cancelled`, passing
+`--path review=…` and `--path review_json=…`. On `fixes_needed` main starts the Implementer with the fix-tasks, then Verify;
+on `needs_plan` the Planner with `review-<n>.md`.
+
+- `$HA review serve --repo ABS [--repo ABS]... [--base REF] --out ABS [--title T] [--expose auto|tailscale-serve|tailnet-ip|off] [--port N] [--no-open] [--idle-timeout S]`
+  blocks until Submit; exit 0 `review: submitted`, 3 git error or `review: empty diff`, 4 `review: stopped <reason>`.
+- `$HA review url --out ABS [--wait S]` prints the `url:` and `warning:` lines (exit 4: the server is gone).
+- `$HA review stop --out ABS` stops the server and removes its Tailscale mapping.
+- Never run `tailscale serve ... off` without `--set-path`, and never `tailscale serve reset`: that also removes the Herdr
+  web UI mapping.
 
 ## Run agents in parallel
 
@@ -308,3 +327,7 @@ hooks, permission rules and the Herdr restore plugin (`--only hook,perms,bin,her
   starting Claude, and a watchdog presses Enter for its own command if it still sits at the prompt.
 - A prompt typed into Claude's input box but never submitted: the CLI presses Enter, up to 3 times, never on a
   dialog.
+- A prompt that never reached the input box (agent idle, box empty, no user entry in the transcript): `run`, `spawn` and
+  `send` re-send it (`HERDR_AGENT_RESEND_ATTEMPTS`, default 2, `0` disables). If it is still undelivered the status is
+  `error` (exit 1) with the hint to run `$HA send <id> --prompt-file <file>` (`<agent dir>/prompt.md`, or
+  `undelivered-prompt.md` for a lost `send` prompt) and the tab is kept: re-send it, never start the agent again.

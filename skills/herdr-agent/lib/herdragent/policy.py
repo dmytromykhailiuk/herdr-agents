@@ -5,18 +5,19 @@ from .core import EXIT_USAGE, CliError
 TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, REPRODUCER, IMPLEMENTER, VERIFY = (
     "triage", "research", "planner", "design", "critic", "reproducer", "implementer", "verify")
 TEST_STRATEGY, TEST_REVIEW = "test-strategy", "test-review"
+REVIEW = "review"
 READONLY, WRITER, WORKER, VAULT, VERIFIER = "readonly", "writer", "worker", "vault", "verifier"
 LEGACY = "legacy"
 MAIN = "main"
 
 ORCHESTRATOR_KINDS = (TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, REPRODUCER, IMPLEMENTER, VERIFY,
-                     TEST_STRATEGY, TEST_REVIEW)
+                     TEST_STRATEGY, TEST_REVIEW, REVIEW)
 LEAF_KINDS = (READONLY, WRITER, WORKER, VAULT, VERIFIER)
 ALL_KINDS = ORCHESTRATOR_KINDS + LEAF_KINDS + (LEGACY,)
 
 ALLOWED = {
     MAIN: (WORKER, READONLY, VAULT, VERIFIER, TRIAGE, RESEARCH, PLANNER, DESIGN, REPRODUCER, IMPLEMENTER, VERIFY,
-           LEGACY),
+           REVIEW, LEGACY),
     PLANNER: (RESEARCH, DESIGN, CRITIC, TEST_STRATEGY, REPRODUCER, VAULT, READONLY),
     TRIAGE: (READONLY, VAULT),
     RESEARCH: (READONLY, VAULT, REPRODUCER),
@@ -27,6 +28,7 @@ ALLOWED = {
     TEST_STRATEGY: (READONLY, VAULT),
     TEST_REVIEW: (READONLY, VAULT),
     VERIFY: (VERIFIER, VAULT),
+    REVIEW: (READONLY, VAULT),
     LEGACY: (READONLY,),
 }
 
@@ -41,6 +43,7 @@ DONE_STATUSES = {
     VERIFY: ("passed", "fixes_needed", "declined"),
     TEST_STRATEGY: ("proposed", "not_needed"),
     TEST_REVIEW: ("passed", "issues_found"),
+    REVIEW: ("approved", "fixes_needed", "needs_plan", "cancelled"),
 }
 DEFAULT_DONE_STATUSES = ("done",)
 FORMAT_CHECKED_STATUSES = ("approved", "fixes_needed")
@@ -56,6 +59,7 @@ AGENT_KINDS = {
     "verify-orchestrator": VERIFY,
     "test-strategy-orchestrator": TEST_STRATEGY,
     "test-review-orchestrator": TEST_REVIEW,
+    "review-orchestrator": REVIEW,
 }
 PLUGIN_PREFIX = "herdr-agents:"
 READONLY_ROLES = ("explore", "plan")

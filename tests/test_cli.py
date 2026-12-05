@@ -7,6 +7,7 @@ import time
 import unittest
 
 from _base import CLI, IsolatedTestCase
+from _t1base import T1TestCase
 
 
 class CliTestCase(IsolatedTestCase):
@@ -228,6 +229,30 @@ class KindGateTest(CliTestCase):
             r = self.run_cli("spawn", "t", "--kind", kind, "--prompt", "x", env=self.henv)
             self.assertEqual(r.returncode, 2, r.stderr)
             self.assertIn(f"main may not launch {kind}", r.stderr)
+
+    def test_review_launched_only_by_main(self):
+        for parent in ("planner", "implementer", "verify", "review"):
+            with self.subTest(parent=parent):
+                r = self.run_cli("spawn", "review", "--kind", "review", "--prompt", "x", env=self.agent_env(parent))
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(f"{parent} may not launch review", r.stderr)
+        self.assertFalse([c for c in self.fake_calls() if c[:2] == ["tab", "create"]])
+        r = self.run_cli("spawn", "review", "--agent", "herdr-agents:review-orchestrator", "--kind", "review",
+                         "--prompt", "x", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        meta = self.meta(r.stdout.strip())
+        self.assertEqual(meta["kind"], "review")
+
+    def test_review_launches_readonly_and_vault_only(self):
+        for kind in ("readonly", "vault"):
+            with self.subTest(kind=kind):
+                r = self.run_cli("spawn", "x", "--kind", kind, "--prompt", "x", env=self.agent_env("review"))
+                self.assertEqual(r.returncode, 0, r.stderr)
+        for kind in ("writer", "implementer", "planner", "verifier"):
+            with self.subTest(kind=kind):
+                r = self.run_cli("spawn", "x", "--kind", kind, "--prompt", "x", env=self.agent_env("review"))
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(f"review may not launch {kind}", r.stderr)
 
     def test_kind_graph_ignores_numeric_depth(self):
         r = self.run_cli("spawn", "explore", "--kind", "readonly", "--prompt", "x",
@@ -518,6 +543,52 @@ class LaunchesIntegrationTest(CliTestCase):
         self.assertTrue((self.state_dir / "cli.json").exists())
         self.run_cli("close", aid, env=self.henv)
         self.assertFalse(rec_path.exists())
+
+
+class ReviewDoneTest(T1TestCase):
+    def test_fixes_needed_checks_fix_tasks_format(self):
+        aid = self.spawn("review", "--kind", "review")
+        review_md = self.write_file("review-1.md", "# Review 1: x\n")
+        no_source = self.write_file("fix-tasks-1.md", REVIEW_FIX_TASKS.replace("- **Source finding:** C1: rename\n", ""))
+        r = self.done(aid, "fixes_needed", no_source, f"review={review_md}")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("Source finding", r.stderr)
+        self.assertFalse((self.agent_root / aid / "done.json").exists())
+        good = self.write_file("fix-tasks-2.md", REVIEW_FIX_TASKS)
+        r = self.done(aid, "fixes_needed", good, f"review={review_md}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_other_statuses_take_any_markdown(self):
+        for status in ("approved", "needs_plan", "cancelled"):
+            with self.subTest(status=status):
+                aid = self.spawn("review", "--kind", "review")
+                r = self.done(aid, status, self.write_file(f"review-{status}.md", "# Review\n"))
+                self.assertEqual(r.returncode, 0, r.stderr)
+        aid = self.spawn("review", "--kind", "review")
+        r = self.done(aid, "passed", self.write_file("review-x.md", "# Review\n"))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("not allowed for kind review", r.stderr)
+
+
+REVIEW_FIX_TASKS = """# Review fixes 1
+
+## Context
+From review-1.md.
+
+## Tasks
+
+### T1 Rename helper
+- **Repo:** /abs/repo
+- **Files:** a.py
+- **Depends on:** —
+- **Model/effort:** sonnet medium
+- **Steps:** rename
+- **Acceptance:** renamed
+- **Source finding:** C1: rename
+
+## Verification
+Run tests.
+"""
 
 
 if __name__ == "__main__":

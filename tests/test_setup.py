@@ -105,6 +105,18 @@ class HookPermsTest(SetupTestCase):
         allow = self.settings_data()["permissions"]["allow"]
         for sub in ("run", "spawn", "wait", "send", "status", "result", "list", "screen"):
             self.assertIn(f"Bash({self.cli} {sub} *)", allow)
+        self.assertNotIn(f"Bash({self.cli} review *)", allow)
+        self.assertFalse([r for r in allow if " review " in r])
+
+    def test_perms_drops_legacy_review_rule(self):
+        legacy = f"Bash({self.cli} review *)"
+        self.settings.write_text(json.dumps({"permissions": {"allow": ["Bash(ls *)", legacy]}}), encoding="utf-8")
+        p = self.setup_cmd("setup", "--only", "perms")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        allow = self.settings_data()["permissions"]["allow"]
+        self.assertNotIn(legacy, allow)
+        self.assertIn("Bash(ls *)", allow)
+        self.assertIn(f"Bash({self.cli} run *)", allow)
         self.assertNotIn(f"Bash({self.cli} keys *)", allow)
 
     def test_dry_run_writes_nothing(self):

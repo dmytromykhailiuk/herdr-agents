@@ -37,8 +37,12 @@ def concretize(command):
 
 class SkillCommandsTest(IsolatedTestCase):
     def allowed(self, command):
-        env = self.herdr_env(HERDR_AGENT=str(CLI))
-        payload = {"tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": command}}
+        adir = self.root / "repo" / ".agent-session" / "s1" / "task"
+        adir.mkdir(parents=True, exist_ok=True)
+        env = self.herdr_env(HERDR_AGENT=str(CLI), HERDR_ARTIFACTS_DIR=str(adir))
+        command = command.replace("--repo /abs/repo", f"--repo {self.root / 'repo'}")
+        payload = {"tool_name": "Bash", "permission_mode": "default", "cwd": str(self.root / "repo"),
+                   "tool_input": {"command": command}}
         return pre_tool.bash_allowed(payload, env)
 
     def test_documented_commands_are_auto_allowed(self):

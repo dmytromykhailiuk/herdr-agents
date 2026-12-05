@@ -159,7 +159,9 @@ class FakeHerdrTest(IsolatedTestCase):
         self.herdr("agent", "prompt", "w", "one")
         self.herdr("agent", "prompt", "w", "two")
         transcript = self.home / ".claude" / "projects" / "-fake" / "sid-api.jsonl"
-        entries = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
+        records = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([r["type"] for r in records], ["user", "assistant", "user", "assistant"])
+        entries = [r for r in records if r["type"] == "assistant"]
         self.assertTrue(entries[0]["isApiErrorMessage"])
         self.assertEqual(entries[0]["message"]["model"], "<synthetic>")
         self.assertNotIn("isApiErrorMessage", entries[1])
@@ -340,9 +342,9 @@ class ShimTest(IsolatedTestCase):
         from _base import CLI
         v = self.run_cli("version")
         self.assertEqual(v.returncode, 0, v.stderr)
-        self.assertIn("0.4.0", v.stdout)
+        self.assertIn("0.5.0", v.stdout)
         j = self.run_cli("version", "--json")
-        self.assertEqual(j.json(), {"version": "0.4.0", "integration": 3})
+        self.assertEqual(j.json(), {"version": "0.5.0", "integration": 3})
         p = self.run_cli("path")
         self.assertEqual(p.stdout.strip(), str(CLI))
 

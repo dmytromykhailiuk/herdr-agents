@@ -18,6 +18,7 @@ PROJECT_PARTS = ("hook", "perms")
 MIN_HERDR = (0, 9, 2)
 PLUGIN_ID = "dmytromykhailiuk.herdr-agents"
 PERM_SUBCOMMANDS = ("run", "spawn", "wait", "send", "status", "result", "list", "screen")
+LEGACY_PERM_SUBCOMMANDS = PERM_SUBCOMMANDS + ("review",)
 HOOKS = (
     ("SessionStart", "^(startup|resume|clear|compact)$", "session-start", 10),
     ("SessionEnd", "^(prompt_input_exit|logout)$", "session-end", 5),
@@ -28,8 +29,8 @@ HOOKS = (
 )
 HOOK_EVENTS = ("SessionStart", "SessionEnd", "PreToolUse")
 HOOK_CMD_RE = re.compile(r"/bin/herdr-agent'?\"?\s+hook\s+(" + "|".join(re.escape(h[2]) for h in HOOKS) + r")(?![\w-])")
-PERM_RE = re.compile(r"^Bash\(.*herdr-agent (" + "|".join(PERM_SUBCOMMANDS) + r") \*\)$")
-PERM_PATH_RE = re.compile(r"^Bash\((.*) (?:" + "|".join(PERM_SUBCOMMANDS) + r") \*\)$")
+PERM_RE = re.compile(r"^Bash\(.*herdr-agent (" + "|".join(LEGACY_PERM_SUBCOMMANDS) + r") \*\)$")
+PERM_PATH_RE = re.compile(r"^Bash\((.*) (?:" + "|".join(LEGACY_PERM_SUBCOMMANDS) + r") \*\)$")
 CLI_SUFFIX = "/skills/herdr-agent/bin/herdr-agent"
 PLUGIN_LINE_RE = re.compile(r"\[local:([^\]]*)\]")
 

@@ -1,7 +1,7 @@
 # Tasks format: `plan.md` and `fix-tasks-<n>.md`
 
-The orchestrators (Planner, Verify, Implementer) pass work to each other as Markdown files in one
-unified format. Planner writes `plan.md`, Verify writes `fix-tasks-<n>.md`, Implementer reads either one.
+The orchestrators (Planner, Verify, Review, Implementer) pass work to each other as Markdown files in one
+unified format. Planner writes `plan.md`, Verify or Review writes `fix-tasks-<n>.md`, Implementer reads either one.
 The parent only receives the file's path, never its contents.
 
 `herdr-agent done` checks the format before it accepts these results:
@@ -10,6 +10,7 @@ The parent only receives the file's path, never its contents.
 |---|---|---|
 | `planner` | `approved` | plan |
 | `verify` | `fixes_needed` | fix-tasks |
+| `review` | `fixes_needed` | fix-tasks |
 
 Every other kind and status is accepted without a format check. The check lives in
 `herdragent/artifacts.py` (`validate_file(path, fmt)`, `format_for(kind, status)`); it returns the list
@@ -28,11 +29,17 @@ of problems, and an empty list means the file is valid.
   implementation-<n>.md
   test-review-<n>.md
   verify-<n>.md
+  review-<n>.md
+  review-<n>.json
   fix-tasks-<n>.md
 ```
 
 - Tasks proposed in `test-strategy-<n>.md` are `S<n>` blocks with the same task fields; the Planner merges them into
   `plan.md` as `T<n>`.
+- `review-<n>.md` is the Review orchestrator's report and `review-<n>.json` the raw result of the review page (written by
+  `herdr-agent review serve`; verdict, score, body, comments with code excerpts). The Review orchestrator derives
+  `fix-tasks-<n>.md` from the comments; each task has `Source finding: C<k>: <summary>` (or `summary: <text>` for a
+  request that names no line).
 - `<root_session_id>` is `HERDR_ROOT_SESSION_ID` (the main session); `<task-slug>` is lowercase
   `[a-z0-9-]`, at most 60 characters.
 - `.agent-session/` is appended once to `.git/info/exclude` (never to a tracked `.gitignore`), so nothing

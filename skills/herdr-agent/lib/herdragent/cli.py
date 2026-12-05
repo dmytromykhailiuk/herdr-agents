@@ -31,7 +31,7 @@ HOOK_ROUTES = {
     "session-end": ("hooks.session_end", False),
 }
 HERDR_ROUTES = {"startup": "restore", "status": "restore"}
-TOP_ROUTES = {"setup": "setup", "doctor": "setup"}
+TOP_ROUTES = {"setup": "setup", "doctor": "setup", "review": "review"}
 
 
 def load_module(name):
@@ -217,6 +217,8 @@ def build_parser():
     add("herdr", help="Herdr plugin entry points: startup, status")
     add("setup", help="install hooks, permissions, bin link and the Herdr plugin", add_help=False)
     add("doctor", help="check the installation", add_help=False)
+    add("review", help="GitHub-style code review page for the working-tree diff: serve, url, stop",
+        add_help=False)
     return ap
 
 

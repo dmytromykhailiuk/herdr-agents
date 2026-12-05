@@ -180,6 +180,13 @@ class KindRolesTest(unittest.TestCase):
         self.assertIn("Kinds you may launch: writer, reproducer, test-review;", prompt)
         self.assertNotIn("read-only subtasks", prompt)
 
+    def test_review_prompt(self):
+        args = build(agent="herdr-agents:review-orchestrator", role="review", kind="review", interactive=True)
+        self.assertEqual(flag_values(args, "--disallowedTools"), [ORCH_RO])
+        prompt = self.prompt(args)
+        self.assertIn("allowed statuses: approved, fixes_needed, needs_plan, cancelled.", prompt)
+        self.assertIn("Kinds you may launch: readonly, vault;", prompt)
+
     def test_interactive_non_orchestrator(self):
         prompt = self.prompt(build("general", kind="worker", interactive=True, env={}))
         self.assertIn("allowed statuses: done.", prompt)

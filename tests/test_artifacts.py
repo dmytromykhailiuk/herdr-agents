@@ -188,6 +188,9 @@ class FormatTest(unittest.TestCase):
     def test_format_for(self):
         self.assertEqual(artifacts.format_for("planner", "approved"), "plan")
         self.assertEqual(artifacts.format_for("verify", "fixes_needed"), "fix-tasks")
+        self.assertEqual(artifacts.format_for("review", "fixes_needed"), "fix-tasks")
+        self.assertIsNone(artifacts.format_for("review", "approved"))
+        self.assertIsNone(artifacts.format_for("review", "needs_plan"))
         self.assertIsNone(artifacts.format_for("design", "approved"))
         self.assertIsNone(artifacts.format_for("verify", "passed"))
 

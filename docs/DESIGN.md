@@ -525,7 +525,7 @@ Then the orchestrator runs `/verify-loop` on the repo.
 ## 13. T1 orchestrators (0.2.0, integration 3)
 
 **Kinds** (`policy.py`). Orchestrator kinds: `triage`, `research`, `planner`, `design`, `critic`, `implementer`, `verify`,
-`reproducer` (0.3.0), `test-strategy`, `test-review` (0.4.0). Leaf
+`reproducer` (0.3.0), `test-strategy`, `test-review` (0.4.0), `review` (0.5.0, section 15). Leaf
 kinds: `readonly`, `writer`, `worker`, `vault`, `verifier`. The keeper kind is named `vault` (vault-keeper/vault-reviewer and
 `agent-vault:*` infer to it). `legacy` covers the pre-0.2.0 behaviour; `main` is only a parent value. `ALLOWED` maps a parent kind
 to the kinds it may launch; leaf kinds launch nobody; `planner` may launch `research`, `design`, `critic`, `test-strategy`, `reproducer`, `vault`, `readonly`; `implementer` may launch `writer`, `reproducer`, `test-review`; `test-strategy` and `test-review` launch `readonly` and `vault`;
@@ -657,3 +657,70 @@ that are not path-safe (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`) skip the durable cop
 cycled auto → default → accept edits → plan comes back in accept edits. 0.2.1 does not restore an earlier mode; the
 plan-approved result (a `hint` line on stderr, a `hint` key with `--json`) and the orchestrator skill tell main to suggest
 shift+tab when the user's earlier mode was lost.
+
+## 15. Review orchestrator (0.5.0)
+
+**Goal.** Let the user review the working-tree changes on a page that looks like a GitHub PR "Files changed" view, also from a
+phone through Tailscale, and route the verdict back into the orchestrator flow. Integration stays 3.
+
+**Kind and statuses** (`policy.py`). Kind `review`, agent `review-orchestrator`, interactive. `ALLOWED["review"]` = `readonly`,
+`vault`; main may launch it. `DONE_STATUSES["review"]` = `approved`, `fixes_needed`, `needs_plan`, `cancelled`.
+`artifacts.FORMAT_FOR[("review", "fixes_needed")]` = fix-tasks, so the result file is checked like Verify's. `review` is in
+`ALLOWED_SUBCOMMANDS` of the pre-bash hook (not in plan mode) and in `setup.PERM_SUBCOMMANDS`.
+
+**Flow.** Main starts Review on the user's request only. Review runs `review serve` in the background, `review url` in the
+foreground, shows the URLs, and waits. After Submit it reads `review-<n>.json` and decides without asking: score <= 2 or a
+request for another approach or architecture -> `needs_plan` (Planner with `review-<n>.md`); any change request ->
+`fixes_needed` (`fix-tasks-<n>.md`, one task per comment or file, `Source finding: C<k>: ...`; main starts Implementer, then Verify
+as a first check); otherwise `approved`; stop, empty diff or git error -> `cancelled`. It never edits code or starts the
+Implementer or Planner (the allow-list forbids it).
+
+**Package** `herdragent/review/`: `diff.py` (git diff of the working tree against the base, untracked files, rename and binary
+handling), `store.py` (draft and result schemas, validation, excerpts, atomic 0600/0644 writes), `tailnet.py` (Tailscale Serve
+and tailnet-IP exposure), `server.py` (stdlib `ThreadingHTTPServer`), `cli.py` (`review serve|url|stop`), `assets/` (vanilla JS,
+hand-written GitHub-like CSS, vendored highlight.js 11.12.0 with its BSD-3 license and `vendor/VERSION`, `fixture.json` for the
+`?fixture=1` demo mode that keeps comments in `localStorage`).
+
+**CLI contract.** `review serve --repo ABS... [--base REF] --out ABS/review-<n>.json [--title T] [--expose auto|tailscale-serve|tailnet-ip|off]
+[--port N] [--no-open] [--idle-timeout S]`. Stdout, one flushed line each: `review: ready`, `url: <local>`, `url: <tailnet>`, `warning: <text>`.
+Exit 0 `review: submitted <out>`; 2 usage; 3 `review: git error: <msg>` or `review: empty diff` (`--out` not created); 4
+`review: stopped <stop|signal|idle-timeout>`. SIGTERM, SIGINT, SIGHUP exit 4 and drop the Tailscale mapping. After Submit the
+server answers the client, calls `shutdown()` from another thread and prints `review: submitted` after `serve_forever` returns.
+`review-<n>.draft.json` (comments saved on every change, restored after a restart) and `review-<n>.server.json` (`pid`, `port`,
+`token`, `urls`, `warnings`, `expose`, `tailscale_path`; later `stop_requested`, `exited: <reason>`) sit next to `--out`, mode 0600.
+`review url --out ABS [--wait S]` (default 20 s) removes the race with the ready line: it waits for `.server.json` and prints the
+same `url:`/`warning:` lines; exit 4 when the server already exited (`exited` stays in the file, so this returns quickly) or the wait
+ran out. `review stop --out ABS` marks `stop_requested`, verifies with `ps` that the pid is `review serve`, sends SIGTERM and exits 0
+(`review: stop sent to pid <pid>`, or `review: not running...`); for a dead process it removes the mapping itself.
+Env: `HERDR_REVIEW_EXPOSE` (default `auto`), `HERDR_REVIEW_IDLE_TIMEOUT` (default 86400), `HERDR_REVIEW_TAILSCALE` (binary; empty =
+do not look for Tailscale).
+
+**HTTP API** under `/herdr-review/<token>/`: `GET /` (page), `/assets/*`, `/api/review` (files, repos, restored draft),
+`/api/filediff`, `/api/file`; `PUT /api/draft`; `POST /api/submit` (`verdict` approve|comment|request_changes, `score` 1-5, `body`;
+a comment or request_changes review needs a summary or a comment; a second submit gets 409). Bodies are limited to 2 MiB, files to
+20 MiB (413). `review-<n>.json` (schema 1) holds title, `submitted_at`, `verdict`, `score`, `body`, `repos` (`name`, `path`,
+`base_ref`, `base_sha`), `files` and `comments` (`id`, `repo`, `path`, `side` old|new|file, `line`, `start_line`, `body`,
+`excerpt` of diff lines, timestamps).
+
+**Exposure** (`tailnet.py`). `auto`: `tailscale serve --bg --set-path /herdr-review/<token> http://127.0.0.1:<port>/herdr-review/<token>`
+when Tailscale runs, giving `https://<MagicDNS>/herdr-review/<token>/` beside the Herdr web UI root mapping. `tailnet-ip`: a second
+listener on the tailnet IPv4 address. A failed `serve` falls back to `tailnet-ip`, a missing Tailscale to `127.0.0.1` only, each with
+a `warning:`. Only the exact `--set-path /herdr-review/<token> off` removal is ever issued (never `off` without `--set-path`, never
+`--yes` or `reset`, which would break the Herdr web UI mapping). Stale `/herdr-review/` mappings whose proxy port no longer listens are
+removed on start. Busy-config errors are retried 3 times.
+
+**Security model.** Loopback bind, random token in the path (constant-time compare, 404 otherwise), `Host` must be a name the server
+knows (403), `Origin` of writes must match (403), headers `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`X-Frame-Options: DENY`; no CSP. No login: any tailnet device that knows the URL can submit. Accepted for a personal tailnet.
+
+**Risks.** A mapping survives SIGKILL or a reboot (cleanup on start, `review stop`, manual command in the README). A wrong Tailscale
+command could break the Herdr web UI (guarded as above, tested on a fake `tests/fakes/tailscale`). Pixel-level GitHub parity and
+browser behaviour are checked only by browser QA in Verify; there is no automated browser e2e.
+
+**Lost prompt fix (D20, `spawn.py`).** `ensure_submitted` returns `submitted` or `undelivered`. After the Enter delays are used up
+and the turn did not start, the input box is empty, the agent is idle (not blocked) and the transcript has no user record since
+`last_prompt_at_ns`, it re-sends the prompt with `herdr agent prompt` (log `<id>: prompt was lost, re-sending (k/n)`) and repeats the
+check, at most `HERDR_AGENT_RESEND_ATTEMPTS` times (default 2, `0` keeps the old behaviour). `send_prompt` then sets status `error`
+(`prompt was not delivered`), returns exit 1 with the hint `re-send with herdr-agent send <id> --prompt-file <file>` (`<agent dir>/prompt.md`
+for spawn, `undelivered-prompt.md` for a lost `send`/continue prompt) and keeps the tab. The fake herdr writes a user transcript record on
+submit so the guard can be tested.

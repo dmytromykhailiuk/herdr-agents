@@ -70,7 +70,7 @@ herdr-agent setup [--scope user|project] [--only hook,perms,bin,herdr] [--dry-ru
 | Part | What it installs |
 |---|---|
 | `hook` | SessionStart, SessionEnd and PreToolUse (`Agent\|Task`, `Bash`) hooks in `settings.json`. Skipped when the CLI runs from an installed plugin (the plugin provides them); `--force` installs them anyway. |
-| `perms` | `Bash(<cli> run\|spawn\|wait\|send\|status\|result\|list\|screen *)` allow rules for the CLI path (and its realpath, and the bin link). |
+| `perms` | `Bash(<cli> run\|spawn\|wait\|send\|status\|result\|list\|screen\|review *)` allow rules for the CLI path (and its realpath, and the bin link). |
 | `bin` | Symlink `~/.local/bin/herdr-agent` → the CLI. Not part of the default parts. |
 | `herdr` | Copies `herdr-plugin/` to `~/.local/share/herdr-agents/herdr-plugin`, links it with `herdr plugin link`, writes the CLI pointer (`cli.json` in the state dir) and sets `resume_agents_on_restore = true` in Herdr's `config.toml` when it is not set. |
 
@@ -95,9 +95,10 @@ background Bash call per agent.
 | `run <role>` | spawn, wait, print the result, close the tab |
 | `spawn <role>` | spawn, send the prompt, print the id and return |
 | `wait <id> [--close]` | wait for the current turn and print its result |
-| `send <id> --prompt … [--wait] [--close]` | follow-up prompt to a live agent (refused while it is working) |
+| `send <id> --prompt … [--wait] [--close]` | follow-up prompt to a live agent (refused while it is working); a prompt lost on the way is re-sent, see `HERDR_AGENT_RESEND_ATTEMPTS` |
 | `keys <id> <keys…>` | answer a dialog (`enter`, `down enter`, `esc`, `1`) and wait until unblocked |
 | `result <id>` / `screen <id> [--lines N]` / `status <id>` | latest result / terminal snapshot / meta and live state as JSON |
+| `review serve\|url\|stop` | the code-review page served from the working tree (Review orchestrator, see below) |
 | `list [--json] [--all]` | agents of the current Herdr session with live state; `--all` adds other sessions' agents |
 | `close <id> [--keep-files] [--force]` | close the tab and remove the files |
 | `gc [--older-than H] [--close-idle] [--dry-run]` | remove directories of agents whose tabs are gone; agents of another running Herdr session are kept |
@@ -213,8 +214,8 @@ background when Herdr runs it and always exits 0.
 
 ### Orchestrator kinds (0.2.0)
 
-Inside Herdr, main routes work to ten orchestrator agents (`triage`, `research`, `planner`, `design`, `critic`, `implementer`,
-`verify`, `reproducer`, `test-strategy`, `test-review`), each started with `--agent herdr-agents:<name> --kind <kind>`. The Reproducer
+Inside Herdr, main routes work to eleven orchestrator agents (`triage`, `research`, `planner`, `design`, `critic`, `implementer`,
+`verify`, `reproducer`, `test-strategy`, `test-review`, `review`), each started with `--agent herdr-agents:<name> --kind <kind>`. The Reproducer
 (`reproducer-orchestrator`) reproduces a reported bug without fixing it: main, the Planner, Research and the Implementer may
 start it; it reads code through `readonly` agents, runs the repro through `verifier` agents that never change tracked files,
 writes `reproduction/<slug>.md` and ends with `reproduced`, `not_reproduced` or `cannot_reproduce` (blocked). Test Strategy
@@ -229,6 +230,108 @@ agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind`. A role launche
 `--kind worker` disables editing, and `HERDR_AGENTS_POLICY=legacy` lifts that too. `herdr-agent done` also leaves a durable
 done record (schema 1) in the task's artifacts dir and in the state dir's `done/<root session>/` index. Details:
 `docs/DESIGN.md` sections 13 and 14, `docs/TASKS-FORMAT.md`.
+
+### Review orchestrator (0.5.0)
+
+The Review orchestrator (kind `review`, agent `review-orchestrator`) lets you review code changes on a page that looks like
+a GitHub pull request "Files changed" view, in the browser on this Mac or on a phone connected through Tailscale.
+
+**When it starts.** Only when you ask for a code review (main routes e.g. "рев'ю" to it); never by itself after Verify. It
+starts `herdr-agent review serve` for the working-tree changes (staged, unstaged and untracked files) against a base, prints the
+URLs and waits. You comment on lines (a line with "+", a range with shift-click or a second tap), choose a verdict
+(`approve`, `comment`, `request_changes`), a score 1-5 and press "Submit review". Comments are kept as a server-side draft, so a
+reload or switching to the phone loses nothing.
+
+**Statuses and the loop.** `done` statuses: `approved`, `fixes_needed`, `needs_plan`, `cancelled`. The orchestrator decides the
+route on its own after Submit:
+
+| status | when | what main does next |
+|---|---|---|
+| `fixes_needed` | a comment or the summary asks to change code | Implementer with `fix-tasks-<n>.md`, then Verify (first check, no earlier `verify-<n>.md`) |
+| `needs_plan` | score <= 2, or a different approach / architecture / changes outside the reviewed files | Planner with `review-<n>.md` |
+| `approved` | no change requests | tell the user |
+| `cancelled` | stopped without Submit, empty diff, git error | tell the user |
+
+It writes `review-<n>.md` (verdict, score, route, comments with code excerpts), the server writes `review-<n>.json`, and for
+`fixes_needed` it writes `fix-tasks-<n>.md` (one task per comment, `Source finding: C<k>: …`; a ` ```suggestion ` block becomes
+a step). It never edits code and never starts the Implementer or the Planner.
+
+#### `herdr-agent review`
+
+```
+herdr-agent review serve --repo ABS_PATH [--repo ABS_PATH]... [--base REF] --out ABS_PATH [--title TITLE]
+                         [--expose {auto,tailscale-serve,tailnet-ip,off}] [--port PORT] [--no-open] [--idle-timeout S]
+herdr-agent review url   --out ABS_PATH [--wait S]
+herdr-agent review stop  --out ABS_PATH
+```
+
+| Option | Meaning |
+|---|---|
+| `--repo ABS_PATH` | git repo to review (repeatable). |
+| `--base REF` | base ref; default: merge-base of `HEAD` and `origin/HEAD`, `main` or `master`. |
+| `--out ABS_PATH` | result file `<dir>/review-<n>.json`; `review-<n>.draft.json` and `review-<n>.server.json` (mode 0600: pid, port, token, urls, warnings, expose, `tailscale_path`) go next to it. |
+| `--title TITLE` | page title (default `Review: <repo names>`). |
+| `--expose` | phone access: `auto` (`tailscale-serve` when Tailscale runs), `tailscale-serve`, `tailnet-ip`, `off`. Default `$HERDR_REVIEW_EXPOSE` or `auto`. |
+| `--port PORT` | port on `127.0.0.1`; default `0` (any free port). |
+| `--no-open` | do not open the local URL in a browser. |
+| `--idle-timeout S` | stop after S seconds without requests; default `$HERDR_REVIEW_IDLE_TIMEOUT` or `86400`. |
+
+- `serve` blocks until Submit. Stdout lines, flushed one by one: `review: ready`, `url: <local url>`, `url: <tailnet url>`
+  (when there is one), and `warning: <text>` when needed.
+- `serve` exit codes: `0` and `review: submitted <out>`; `2` usage; `3` git error (`review: git error: <msg>`) or an empty diff
+  (`review: empty diff`, `--out` is not created); `4` and `review: stopped <reason>` (`stop`, `signal`, `idle-timeout`).
+  SIGTERM, SIGINT and SIGHUP exit with `4` and remove the Tailscale mapping.
+- `review url` waits (default 20 s) for `.server.json` and prints the same `url:` and `warning:` lines. Exit `0` has a URL; `4`:
+  the server already exited or the wait ran out. `.server.json` stays after exit with `exited: <reason>`, so `url` then returns `4`
+  quickly.
+- `review stop` marks `stop_requested` in `.server.json`, checks with `ps` that the pid really is `review serve`, sends SIGTERM
+  and exits `0` itself with `review: stop sent to pid <pid>` (or `review: not running…`); the `serve` process prints
+  `review: stopped stop` and exits `4`. For a dead process it removes the Tailscale mapping itself.
+
+#### Phone access (Tailscale)
+
+By default (`auto`) the page is added to the same MagicDNS domain as the Herdr web UI under its own path, with
+`tailscale serve --bg --set-path /herdr-review/<token> http://127.0.0.1:<port>/herdr-review/<token>`, so the root mapping of the
+Herdr web UI is left alone. The URL is `https://<machine>.<tailnet>.ts.net/herdr-review/<token>/`; open it on the phone connected
+to the tailnet, or inside the Herdr web UI.
+
+- `HERDR_REVIEW_EXPOSE=tailnet-ip` serves on `http://<tailnet ip>:<port>/herdr-review/<token>/` instead (a second listener on the
+  tailnet address, no Tailscale Serve); `off` serves on `127.0.0.1` only. When Tailscale is missing or not running, `auto` falls
+  back with a `warning:` line and the page stays reachable on this Mac only.
+- `HERDR_REVIEW_TAILSCALE` names the Tailscale binary. By default `tailscale` on `PATH`, then
+  `/Applications/Tailscale.app/Contents/MacOS/Tailscale`; an empty value means "do not look for Tailscale".
+- The mapping is removed when the server exits (Submit, `review stop`, a signal, the idle timeout). Stale `/herdr-review/` mappings
+  of dead servers are cleaned at the next start. After `SIGKILL` or a reboot a mapping can survive; remove it by hand:
+
+```
+tailscale serve --https=443 --set-path /herdr-review/<token> off
+```
+
+**Never run `tailscale serve ... off` without `--set-path`, and never `tailscale serve reset`:** that removes the mapping of the
+Herdr web UI too. The token is in `<out>.server.json` (`tailscale_path`).
+
+#### Security model
+
+- The server listens on `127.0.0.1` (plus the tailnet IP in `tailnet-ip` mode) and everything lives under
+  `/herdr-review/<token>/`; the token is random and compared in constant time, anything else answers 404.
+- The `Host` header must be one of the server's own names and the `Origin` of every write (`PUT /api/draft`, `POST /api/submit`)
+  must match it too (403 otherwise). Responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and
+  `X-Frame-Options: DENY`; there is no CSP.
+- There is no login: any device in your tailnet that knows the URL with the token can open the page and submit a review. That is
+  acceptable for a personal tailnet; do not use it on a shared one, and keep the URL private. The page shows your diff, so
+  treat the URL like the code.
+- The frontend is vanilla JS and hand-written CSS (no build step); syntax highlighting is a vendored highlight.js 11.12.0
+  (BSD-3, `skills/herdr-agent/lib/herdragent/review/assets/vendor/`). Adding `?fixture=1` to the page URL opens a demo review with
+  made-up data and no server writes (kept in the browser's `localStorage`).
+
+#### Lost prompt fix
+
+A new agent tab could stay empty (the prompt never reached Claude's input box) and the parent waited forever. Now `run`, `spawn`,
+`send` and the automatic `continue` check that a turn started; if the agent is idle, its input box is empty and the transcript has
+no user entry, the CLI re-sends the prompt (`<id>: prompt was lost, re-sending (k/n)`). `HERDR_AGENT_RESEND_ATTEMPTS` (default `2`,
+`0` disables) sets the number of re-sends. When the prompt is still undelivered, the status is `error` and the exit code `1` with the
+hint `re-send with herdr-agent send <id> --prompt-file <file>` (`<agent dir>/prompt.md` for spawn, `<agent dir>/undelivered-prompt.md`
+for a lost `send` prompt); the tab is kept.
 
 ## Configuration
 
@@ -249,6 +352,10 @@ done record (schema 1) in the task's artifacts dir and in the state dir's `done/
 | `HERDR_AGENT_AUTO_TRUST` | on | `off` stops auto-trusting a nested repo or worktree inside a trusted folder (and inheriting its MCP approvals). |
 | `HERDR_AGENT_PROMPT_RE` | unset | Extra regex (`re.search` on the stripped last line) that marks a line as a shell prompt, for themes the built-in detection misses (it already knows `➜`, `❯`, `λ`, oh-my-zsh robbyrussell and lines ending in a prompt character). Used when waiting for a new tab's shell before starting an agent and when restoring panes. An invalid regex is logged once and ignored. |
 | `HERDR_AGENT_SUBMIT_DELAYS` | `2,3,5,8,12` | Seconds between checks that a typed prompt was submitted. |
+| `HERDR_AGENT_RESEND_ATTEMPTS` | `2` | How many times a lost prompt (idle agent, empty input box, no user entry in the transcript) is re-sent; `0` turns re-sending off. |
+| `HERDR_REVIEW_EXPOSE` | `auto` | Default of `review serve --expose`: `auto`, `tailscale-serve`, `tailnet-ip`, `off`. |
+| `HERDR_REVIEW_IDLE_TIMEOUT` | `86400` | Default of `review serve --idle-timeout` (seconds without requests). |
+| `HERDR_REVIEW_TAILSCALE` | auto-detect | Tailscale binary for the review page; empty = do not look for Tailscale. |
 | `HERDR_AGENT_BIN` | the running CLI | Overrides the CLI path advertised to hooks and agents. |
 | `HERDR_AGENT_BIN_DIR` | `~/.local/bin` | Directory of the `setup --only bin` link. |
 | `HERDR_AGENTS_STATE_DIR` / `HERDR_AGENTS_DATA_DIR` | `~/.local/state/herdr-agents` / `~/.local/share/herdr-agents` | Launch records, `restore.log`, `cli.json` / the Herdr plugin copy. `XDG_STATE_HOME` and `XDG_DATA_HOME` apply. |
@@ -262,7 +369,7 @@ done record (schema 1) in the task's artifacts dir and in the state dir's `done/
 - **Auto-allow.** The PreToolUse `Bash` hook allows `herdr-agent` commands without a prompt when the first word resolves
   (realpath) to this CLI (absolute path, `~/…`, `$HERDR_AGENT`, or a name found on `PATH`) and the command has no shell
   metacharacters beyond plain `$VAR`. Allowed subcommands: `run`, `spawn`, `wait`, `send`, `status`, `result`, `list`, `screen`,
-  `close`, `gc`, `path`, `version`. In plan mode only read-only roles (`explore`, `plan`, `--read-only`) and
+  `close`, `gc`, `path`, `version`, `review`. In plan mode only read-only roles (`explore`, `plan`, `--read-only`) and
   read-only subcommands are allowed; the command is parsed with the CLI's own parser (no option abbreviations), and a
   `run`/`spawn` with extra claude args after `--` or a `--permission-mode` other than `auto`, `default` or `plan` is not
   auto-allowed. Any doubt falls through to the normal permission flow.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 - 2026-12-05
+
+Integration stays 3.
+
+- New interactive orchestrator **Review** (kind `review`, agent `review-orchestrator`): serves a GitHub-PR-style code review page for the working-tree changes, waits for the user's Submit (verdict, score 1-5, inline comments) and routes on its own: `fixes_needed` (writes `fix-tasks-<n>.md`), `needs_plan`, `approved` or `cancelled`. It writes `review-<n>.md`, the server writes `review-<n>.json`. Started by main only on the user's request; main then starts the Implementer and Verify, or the Planner. Never edits code.
+- New CLI `herdr-agent review serve|url|stop` (stdlib HTTP server, vanilla JS frontend, vendored highlight.js 11.12.0, `?fixture=1` demo mode). Phone access through Tailscale: `tailscale serve --bg --set-path /herdr-review/<token>` next to the Herdr web UI mapping (`HERDR_REVIEW_EXPOSE=auto|tailscale-serve|tailnet-ip|off`, `HERDR_REVIEW_TAILSCALE`, `HERDR_REVIEW_IDLE_TIMEOUT`). Token in the path, Host and Origin checks; no login inside the tailnet.
+- `done --status fixes_needed` is format-checked for kind `review` too; `review` joined the auto-allowed subcommands (not in plan mode) and the `setup` permission rules.
+- Fixed: a prompt that never reached a new agent's input box left the parent waiting forever (the Critic got an empty tab). `run`, `spawn` and `send` now re-send a lost prompt when the agent is idle, the box is empty and the transcript has no user entry (`HERDR_AGENT_RESEND_ATTEMPTS`, default 2, `0` disables); if it is still undelivered the status is `error`, exit 1, with a `send <id> --prompt-file` hint and the tab kept.
+
 ## 0.4.0 - 2026-12-04
 
 Integration stays 3.

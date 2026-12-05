@@ -1,0 +1,7 @@
+11.12.0
+
+highlight.js cdn-assets build (@highlightjs/cdn-assets 11.12.0)
+source: https://registry.npmjs.org/@highlightjs/cdn-assets/-/cdn-assets-11.12.0.tgz
+integrity: sha512-KvOKXODaiFmId9xaq3xc5xCL66wVLUuOngDbO9B/kewbFTqdGbn2nJxNhN3H5R1cgDTVj6R8vH0zgiNDEGjpDw==
+files: highlight.min.js, styles/github.min.css, styles/github-dark.min.css, LICENSE (as LICENSE-highlightjs)
+languages: bash c cpp csharp css diff go graphql ini java javascript json kotlin less lua makefile markdown objectivec perl php php-template plaintext python python-repl r ruby rust scss shell sql swift typescript vbnet wasm xml yaml

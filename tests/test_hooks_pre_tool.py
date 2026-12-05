@@ -476,7 +476,7 @@ class KindRedirectTest(PreAgentCase):
 
     def test_orchestrators_redirect_agent_tool(self):
         for kind in ("triage", "research", "planner", "design", "critic", "reproducer", "implementer", "verify",
-                     "test-strategy", "test-review"):
+                     "test-strategy", "test-review", "review"):
             with self.subTest(kind):
                 argv = self.command_of(self.denied(self.agent("agent-vault:vault-keeper", env=self.kind_env(kind))))
                 self.assertEqual(argv[1:5], ["run", "vault-keeper", "--agent", "agent-vault:vault-keeper"])
@@ -539,6 +539,161 @@ class PreBashKindTest(PreBashCase):
                 self.assert_allowed(command)
         self.assert_silent(f"{self.foreign} done --status approved --result-file /x")
 
+    def review_env(self, **extra):
+        adir = self.root / "repo" / ".agent-session" / "s1" / "task"
+        adir.mkdir(parents=True, exist_ok=True)
+        self.adir = adir
+        self.repo = str(adir.parents[2])
+        return self.herdr_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_KIND="review", HERDR_ARTIFACTS_DIR=str(adir), **extra)
+
+    def test_review_allowed_only_with_out_inside_artifacts_dir(self):
+        cli = shlex.quote(str(CLI))
+        env = self.review_env()
+        inside = f"{self.adir}/review-1.json"
+        for command in (
+            f"\"$HERDR_AGENT\" review serve --repo {self.repo} --out \"$HERDR_ARTIFACTS_DIR/review-1.json\" --title x",
+            f"\"$HERDR_AGENT\" review serve --repo {self.repo} --out \"${{HERDR_ARTIFACTS_DIR}}/review-1.json\"",
+            "\"$HERDR_AGENT\" review url --out \"$HERDR_ARTIFACTS_DIR/review-1.json\"",
+            f"{self.link} review stop --out \"$HERDR_ARTIFACTS_DIR/review-1.json\"",
+            f"{cli} review serve --repo {self.repo} --out {shlex.quote(inside)} --title 'My change'",
+            f"{cli} review serve --repo {self.repo} --out={shlex.quote(inside)}",
+            f"{cli} review url --out {shlex.quote(inside)}",
+            f"{self.link} review stop --out {shlex.quote(inside)}",
+        ):
+            with self.subTest(command):
+                self.assert_allowed(command, env=env)
+                self.assert_silent(command, mode="plan", env=env)
+        self.assert_silent(f"{self.foreign} review serve --repo {self.repo} --out {shlex.quote(inside)}", env=env)
+
+    def test_review_not_auto_allowed_for_other_out(self):
+        cli = shlex.quote(str(CLI))
+        env = self.review_env()
+        outside = self.root / "elsewhere"
+        outside.mkdir()
+        (self.adir / "link").symlink_to(outside)
+        for out in (
+            "/tmp/x.json",
+            f"{self.adir}/../escape.json",
+            "\"$HERDR_ARTIFACTS_DIR/../escape.json\"",
+            f"{self.adir}-sibling/review-1.json",
+            f"{self.adir}/link/review-1.json",
+            "\"$HERDR_ARTIFACTS_DIR/link/review-1.json\"",
+            "review-1.json",
+            "\"$HOME/review-1.json\"",
+            "\"$HERDR_ARTIFACTS_DIRX/review-1.json\"",
+            "\"$HERDR_ARTIFACTS_DIR\"",
+            "'~/review-1.json'",
+        ):
+            for sub in (f"serve --repo {self.repo}", "url", "stop"):
+                command = f"{cli} review {sub} --out {out}"
+                with self.subTest(command):
+                    self.assert_silent(command, env=env)
+        inside = f"{self.adir}/review-1.json"
+        for command in (
+            f"{cli} review serve --repo {self.repo}",
+            f"{cli} review serve --repo {self.repo} --out",
+            f"{cli} review serve --repo {self.repo} --out {inside} --out /tmp/x.json",
+            f"{cli} review serve --repo {self.repo} --out /tmp/x.json --out {inside}",
+            f"{cli} review serve --repo {self.repo} --out=/tmp/x.json",
+        ):
+            with self.subTest(command):
+                self.assert_silent(command, env=env)
+
+    def test_review_not_auto_allowed_without_artifacts_dir(self):
+        cli = shlex.quote(str(CLI))
+        outside = self.root / "repo" / ".agent-session" / "s1" / "task"
+        self.repo = str(self.root / "repo")
+        for env in (self.herdr_env(), self.herdr_env(HERDR_ARTIFACTS_DIR=""),
+                    self.herdr_env(HERDR_ARTIFACTS_DIR="relative/dir"),
+                    self.herdr_env(HERDR_ARTIFACTS_DIR=str(self.root / "plain"))):
+            for out in ("\"$HERDR_ARTIFACTS_DIR/review-1.json\"", str(outside / "review-1.json"),
+                        str(self.root / "plain" / "review-1.json")):
+                command = f"{cli} review serve --repo {self.repo} --out {out}"
+                with self.subTest(command=command, env=env.get("HERDR_ARTIFACTS_DIR")):
+                    self.assert_silent(command, env=env)
+
+    def test_review_agent_does_not_run_other_cli_forms(self):
+        cli = shlex.quote(str(CLI))
+        env = self.review_env()
+        self.assert_silent(f"{cli} run review --kind review -f /tmp/p.md", mode="plan", env=env)
+        self.assert_silent(f"{cli} run review --agent herdr-agents:review-orchestrator -f /tmp/p.md", mode="plan",
+                           env=env)
+
+    def test_review_out_with_dotdot_through_symlink_not_auto_allowed(self):
+        cli = shlex.quote(str(CLI))
+        env = self.review_env()
+        outside = self.root / "elsewhere"
+        outside.mkdir()
+        (self.adir / "link").symlink_to(outside)
+        deep = self.adir / "a" / "b"
+        deep.mkdir(parents=True)
+        (self.adir / "deeplink").symlink_to(deep)
+        for out in ("\"$HERDR_ARTIFACTS_DIR/link/../../x.json\"", f"{self.adir}/link/../../x.json",
+                    "\"$HERDR_ARTIFACTS_DIR/deeplink/../../x.json\"", f"{self.adir}/deeplink/../../x.json",
+                    f"{self.adir}/./sub/../review-1.json"):
+            command = f"{cli} review serve --repo {self.repo} --out {out}"
+            with self.subTest(command):
+                self.assert_silent(command, env=env)
+
+    def test_review_expose_only_off_auto_allowed(self):
+        cli = shlex.quote(str(CLI))
+        env = self.review_env()
+        base = f"{cli} review serve --repo {self.repo} --out \"$HERDR_ARTIFACTS_DIR/review-1.json\""
+        for extra in ("", " --expose off", " --expose=off"):
+            with self.subTest(extra):
+                self.assert_allowed(base + extra, env=env)
+        for extra in (" --expose tailscale-serve", " --expose=auto", " --expose tailnet-ip", " --expose",
+                      " --expose=", " --expose off --expose auto"):
+            with self.subTest(extra):
+                self.assert_silent(base + extra, env=env)
+
+    def test_review_repo_must_be_inside_cwd(self):
+        cli = shlex.quote(str(CLI))
+        env = self.review_env()
+        other = self.root / "other"
+        other.mkdir()
+        out = "--out \"$HERDR_ARTIFACTS_DIR/review-1.json\""
+        for repo in (self.repo, f"{self.repo}/sub", "sub", "."):
+            with self.subTest(repo=repo):
+                self.assert_allowed(f"{cli} review serve --repo {repo} {out}", env=env)
+        self.assert_allowed(f"{cli} review serve --repo={self.repo} --repo sub {out}", env=env)
+        for repo in (str(other), "/", "..", f"{self.repo}/../other", str(self.root), "~", "$HOME"):
+            with self.subTest(repo=repo):
+                self.assert_silent(f"{cli} review serve --repo {shlex.quote(repo)} {out}", env=env)
+        self.assert_silent(f"{cli} review serve --repo {self.repo} --repo {other} {out}", env=env)
+        self.assert_silent(f"{cli} review serve --repo={other} {out}", env=env)
+        self.assert_silent(f"{cli} review serve --repo {out}", env=env)
+
+    def test_review_repo_symlink_out_of_cwd_not_auto_allowed(self):
+        cli = shlex.quote(str(CLI))
+        env = self.review_env()
+        other = self.root / "other"
+        other.mkdir()
+        (self.root / "repo" / "escape").symlink_to(other)
+        self.assert_silent(
+            f"{cli} review serve --repo escape --out \"$HERDR_ARTIFACTS_DIR/review-1.json\"", env=env)
+
+    def test_review_repo_without_payload_cwd_not_auto_allowed(self):
+        cli = shlex.quote(str(CLI))
+        env = self.review_env()
+        payload = {"session_id": "s1", "tool_name": "Bash", "permission_mode": "default",
+                   "tool_input": {"command": f"{cli} review serve --repo {self.repo} "
+                                              "--out \"$HERDR_ARTIFACTS_DIR/review-1.json\"", "description": "x"}}
+        r = self.run_hook("pre-bash", payload, env=env)
+        self.assertEqual(r.stdout, "")
+        payload["tool_input"]["command"] = f"{cli} review url --out \"$HERDR_ARTIFACTS_DIR/review-1.json\""
+        r = self.run_hook("pre-bash", payload, env=env)
+        self.assertTrue(r.stdout)
+
+    def test_review_orchestrator_documented_command_allowed(self):
+        env = self.review_env()
+        self.assert_allowed(
+            f"\"$HERDR_AGENT\" review serve --repo {self.repo} "
+            "--out \"$HERDR_ARTIFACTS_DIR/review-2.json\" --title \"Review: my change\"", env=env)
+        self.assert_silent(
+            f"\"$HERDR_AGENT\" review serve --repo {self.repo} "
+            "--out \"$HERDR_ARTIFACTS_DIR/review-2.json\" --title x", mode="plan", env=env)
+
     def test_plan_mode_planner_and_research_by_agent(self):
         cli = shlex.quote(str(CLI))
         for agent in ("herdr-agents:planner-orchestrator", "planner-orchestrator",
@@ -548,7 +703,7 @@ class PreBashKindTest(PreBashCase):
         for agent in ("herdr-agents:implementer-orchestrator", "herdr-agents:design-orchestrator",
                       "herdr-agents:verify-orchestrator", "herdr-agents:triage-researcher",
                       "herdr-agents:reproducer-orchestrator", "herdr-agents:test-strategy-orchestrator",
-                      "herdr-agents:test-review-orchestrator"):
+                      "herdr-agents:test-review-orchestrator", "herdr-agents:review-orchestrator"):
             with self.subTest(agent):
                 self.assert_silent(f"{cli} run x --agent {agent} -f /tmp/p.md", mode="plan")
         self.assert_silent(f"{cli} run planner --agent herdr-agents:planner-orchestrator -f /tmp/p.md "
@@ -651,7 +806,7 @@ class PreWriteTest(IsolatedTestCase):
         self.assertEqual(self.decision(self.adir / "p.md", env=self.kind_env("reproducer", adir="")), "deny")
 
     def test_test_kinds_guarded(self):
-        for kind in ("test-strategy", "test-review"):
+        for kind in ("test-strategy", "test-review", "review"):
             with self.subTest(kind):
                 env = self.kind_env(kind)
                 self.assertEqual(self.decision(self.adir / "notes.md", env=env), "allow")
