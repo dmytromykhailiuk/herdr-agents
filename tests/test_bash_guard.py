@@ -25,6 +25,8 @@ class BashGuardBase(unittest.TestCase):
         self.agent_report = self.fake_exe(
             "plugins/cache/agent-report/agent-report/0.0.0/skills/agent-report/bin/agent-report")
         self.vault = self.fake_exe("plugins/cache/agent-vault/agent-vault/0.0.0/skills/vault/bin/vault")
+        self.worktree_cli = self.fake_exe(
+            "plugins/cache/agent-worktree/agent-worktree/0.1.0/skills/agent-worktree/bin/agent-worktree")
         self.env = {
             "HERDR_AGENT": str(CLI),
             "HERDR_ARTIFACTS_DIR": str(self.art),
@@ -495,6 +497,174 @@ class ToolsTest(BashGuardBase):
         stray_vault.write_text("#!/bin/sh\n", encoding="utf-8")
         missing = self.claude / "plugins/cache/agent-report/agent-report/9.9.9/skills/agent-report/bin/agent-report"
         self.assert_denied([f"{stray} note decision x", f"{stray_vault} resolve", f"{missing} note decision x"])
+
+
+class AgentWorktreeAllowlistTest(BashGuardBase):
+    READ_ONLY = ("status --session s1 --json", "map --session s1 --path /repo/x --json", "list", "list --all --json",
+                 "map --path=/repo/x")
+
+    def stray(self, rel="elsewhere/skills/agent-worktree/bin/agent-worktree"):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def test_read_only_subcommands_in_every_invocation_form(self):
+        cli = self.worktree_cli
+        for args in self.READ_ONLY:
+            with self.subTest(args=args):
+                self.assert_allowed([
+                    f"{cli} {args}",
+                    f'"{cli}" {args}',
+                    f"W={cli}; $W {args}",
+                    f'W={cli}; "$W" {args}',
+                    f"W={cli}; ${{W}} {args}",
+                    f"env X=1 {cli} {args}",
+                    f"cd /repo && {cli} {args}",
+                    f'W={cli}; cd /repo && "$W" {args}',
+                    f"{cli} {args} | head -5",
+                ])
+
+    def test_mutating_subcommands_denied_in_every_invocation_form(self):
+        cli = self.worktree_cli
+        for args in ("ensure --session s1 --path /repo/x", "start --session s1 --title t", "finish --session s1 --confirm",
+                     "finish --check", "deps isolate --repo /repo", "remove --worktree /w --confirm",
+                     "hook pre-tool", "", "status --force", "map --path /x --write", "list --remove", "--help"):
+            with self.subTest(args=args):
+                self.assert_denied([
+                    f"{cli} {args}",
+                    f'"{cli}" {args}',
+                    f'W={cli}; "$W" {args}',
+                    f"env X=1 {cli} {args}",
+                    f"cd /repo && {cli} {args}",
+                ])
+
+    def test_redirect_after_allowed_command_is_still_checked(self):
+        self.assert_denied([f"{self.worktree_cli} status > /repo/out.txt", f"{self.worktree_cli} list; rm x"])
+
+    def test_fake_outside_plugin_cache_denied(self):
+        fake = self.stray()
+        for cmd in (f"{fake} status", f'W={fake}; "$W" status', f"env X=1 {fake} list", f"cd /repo && {fake} map --path /x"):
+            with self.subTest(cmd=cmd):
+                self.assert_denied([cmd], contains="is not an allowed command")
+
+    def test_wrong_depth_or_name_in_cache_denied(self):
+        base = "plugins/cache/agent-worktree/agent-worktree"
+        wrong = [
+            self.fake_exe(f"{base}/skills/agent-worktree/bin/agent-worktree"),
+            self.fake_exe(f"{base}/1.0.0/extra/skills/agent-worktree/bin/agent-worktree"),
+            self.fake_exe("plugins/cache/agent-worktree/other/1.0.0/skills/agent-worktree/bin/agent-worktree"),
+            self.fake_exe("plugins/cache/other/agent-worktree/1.0.0/skills/agent-worktree/bin/agent-worktree"),
+            self.fake_exe(f"{base}/1.0.0/skills/agent-worktree/bin/other"),
+        ]
+        missing = self.claude / base / "9.9.9" / "skills/agent-worktree/bin/agent-worktree"
+        for path in (*wrong, str(missing)):
+            with self.subTest(path=path):
+                self.assert_denied([f"{path} status"])
+
+    def test_symlink_into_cache_resolves_to_real_path(self):
+        fake = self.stray()
+        link = self.claude / "plugins/cache/agent-worktree/agent-worktree/2.0.0/skills/agent-worktree/bin/agent-worktree"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(fake)
+        self.assert_denied([f"{link} status"])
+        outside = self.root / "bin"
+        outside.mkdir()
+        (outside / "agent-worktree").symlink_to(self.worktree_cli)
+        self.assert_allowed([f"{outside}/agent-worktree status"])
+
+    def test_home_dot_claude_cache_is_trusted_via_home(self):
+        home_cli = self.root / "home/.claude/plugins/cache/agent-worktree/agent-worktree/3.0.0/skills/agent-worktree/bin/agent-worktree"
+        home_cli.parent.mkdir(parents=True)
+        home_cli.write_text("#!/bin/sh\n", encoding="utf-8")
+        home_cli.chmod(0o755)
+        self.assert_allowed([f"{home_cli} status --json", f'H={home_cli}; "$H" list'])
+        self.assert_denied([f"{home_cli} finish --check"])
+
+    def test_agent_worktree_cli_override_for_tests(self):
+        fake = self.stray()
+        self.assert_denied([f"{fake} status"])
+        self.env["AGENT_WORKTREE_CLI"] = str(fake)
+        self.assert_allowed([f"{fake} status", f'"$AGENT_WORKTREE_CLI" list --json', f"env X=1 {fake} map --path /x",
+                             f"cd /repo && {fake} status"])
+        self.assert_denied([f"{fake} ensure --path /x", f'"$AGENT_WORKTREE_CLI" start', f"{self.stray('o/agent-worktree')} status"])
+
+    def test_override_must_exist_and_cannot_be_set_in_the_command(self):
+        fake = self.stray()
+        self.assert_denied([f"AGENT_WORKTREE_CLI={fake} {fake} status", f"env AGENT_WORKTREE_CLI={fake} {fake} status"])
+        self.env["AGENT_WORKTREE_CLI"] = str(self.root / "missing")
+        self.assert_denied([f"{fake} status"])
+
+    def test_interpreter_and_loader_env_assignments_denied(self):
+        cli = self.worktree_cli
+        self.env["AW"] = cli
+        self.assert_denied([
+            f'PYTHONPATH=/tmp "$AW" status',
+            f"env PYTHONPATH=/tmp {cli} status",
+            f"AGENT_WORKTREE_PYTHON=/tmp/x {cli} map --path p",
+            f"env AGENT_WORKTREE_PYTHON=/tmp/x {cli} list",
+            f"cd /repo && PYTHONPATH=/tmp {cli} status",
+            f"cd /repo && env PYTHONPATH=/tmp {cli} status",
+            f"PYTHONSAFEPATH= PYTHONNOUSERSITE=1 {cli} status",
+            f"PYENV_ROOT=/tmp/py {cli} list",
+            f"timeout 5 env PYTHONPATH=/tmp {cli} status",
+            f"W={cli}; PYTHONPATH=/tmp $W status",
+        ], contains="in a command that runs `agent-worktree`")
+        self.assert_denied([
+            f"export PYTHONPATH=/tmp; {cli} status",
+            f"PYTHONPATH=/tmp; export PYTHONPATH; {cli} status",
+            f"read PYTHONPATH <<< /tmp; export PYTHONPATH; {cli} status",
+            f"printf -v AGENT_WORKTREE_PYTHON %s /tmp/x; export AGENT_WORKTREE_PYTHON; {cli} status",
+            f"for i in 1 2; do {cli} status; export PYTHONPATH=/tmp; done",
+            f"{cli} status; PYTHONPATH=/tmp; export PYTHONPATH",
+        ], contains="in a command that runs `agent-worktree`")
+
+    def test_loader_and_env_option_forms_denied(self):
+        cli = self.worktree_cli
+        self.assert_denied([f"DYLD_INSERT_LIBRARIES=x {cli} list", f"LD_PRELOAD=/tmp/x.so {cli} status",
+                            f"env DYLD_LIBRARY_PATH=/tmp {cli} status"], contains="is not allowed")
+        self.assert_denied([f"env -i PYTHONPATH=/tmp {cli} status", f"env -i {cli} status",
+                            f"env -u X PYTHONPATH=/tmp {cli} status", f"env -u PYTHONSAFEPATH {cli} status",
+                            f"cd /repo && env -i PYTHONPATH=/tmp {cli} status"], contains="`env` options are not allowed")
+
+    def test_override_set_by_prefix_does_not_make_a_binary_the_cli(self):
+        fake = self.stray()
+        self.assertNotIn("AGENT_WORKTREE_CLI", self.env)
+        self.assert_denied([f"AGENT_WORKTREE_CLI={fake} {fake} status", f"env AGENT_WORKTREE_CLI={fake} {fake} status",
+                            f"export AGENT_WORKTREE_CLI={fake}; {fake} status",
+                            f"cd /repo && AGENT_WORKTREE_CLI={fake} {fake} list"],
+                           contains="is not an allowed command")
+        self.assert_denied([f"AGENT_WORKTREE_CLI={fake} {self.worktree_cli} status",
+                            f"AGENT_WORKTREE_CLI=/tmp/fake /tmp/fake status"])
+
+    def test_unrelated_assignments_stay_allowed(self):
+        cli = self.worktree_cli
+        self.assert_allowed([f"X=1 {cli} status", f"FOO=bar; {cli} list --json", f"env X=1 {cli} map --path /x",
+                             f"{cli} status && X=1", "PYTHONPATH=src python3 -m unittest discover -s tests"])
+
+    def test_bare_name_resolved_through_path(self):
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "agent-worktree").symlink_to(self.worktree_cli)
+        self.env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+        self.assert_allowed(["agent-worktree status --json", "cd /repo && agent-worktree list", "env X=1 agent-worktree map --path /x"])
+        self.assert_denied(["agent-worktree ensure --path /x", "agent-worktree finish --check"])
+        planted = self.root / "planted"
+        planted.mkdir()
+        fake = planted / "agent-worktree"
+        fake.write_text("#!/bin/sh\n", encoding="utf-8")
+        fake.chmod(0o755)
+        self.env["PATH"] = f"{planted}:/usr/bin:/bin"
+        self.assert_denied(["agent-worktree status"], contains="`agent-worktree` is not an allowed command")
+
+    def test_every_guarded_kind_gets_the_same_allowlist(self):
+        from herdragent import policy
+        kinds = sorted({k for k in policy.AGENT_KINDS.values() if policy.guards_bash(k)})
+        self.assertTrue(kinds)
+        for kind in kinds:
+            self.assert_allowed([f"{self.worktree_cli} status"], kind=kind)
+            self.assert_denied([f"{self.worktree_cli} ensure"], kind=kind)
 
 
 class BareCliOnPathTest(BashGuardBase):

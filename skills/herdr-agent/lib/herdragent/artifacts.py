@@ -4,7 +4,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import core
+from . import core, worktree
 from .trust import git_toplevel
 
 DIRNAME = ".agent-session"
@@ -38,7 +38,10 @@ _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 
 
 def base_dir(cwd):
-    return Path(git_toplevel(str(cwd)) or os.path.realpath(cwd))
+    top = git_toplevel(str(cwd))
+    if not top:
+        return Path(os.path.realpath(cwd))
+    return Path(worktree.main_root_of(top) or top)
 
 
 def _check_id(value, what):

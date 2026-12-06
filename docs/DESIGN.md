@@ -742,3 +742,261 @@ check, at most `HERDR_AGENT_RESEND_ATTEMPTS` times (default 2, `0` keeps the old
 (`prompt was not delivered`), returns exit 1 with the hint `re-send with herdr-agent send <id> --prompt-file <file>` (`<agent dir>/prompt.md`
 for spawn, `undelivered-prompt.md` for a lost `send`/continue prompt) and keeps the tab. The fake herdr writes a user transcript record on
 submit so the guard can be tested.
+
+## 16. agent-worktree integration (0.5.2)
+
+**Goal.** Child tabs of a session that works in an agent-worktree task start in the worktree, while `.agent-session/` artifacts stay
+in the main checkout. Integration stays 3. herdr-agents only reads the agent-worktree state file; it imports none of its code.
+
+**State** (`worktree.py`). `${AGENT_WORKTREE_STATE_DIR:-${XDG_STATE_HOME:-~/.local/state}/agent-worktree}/sessions/<root_sid>.json`
+with `status: active` and `repos[]` (`main_root`, `worktree`, ...). A missing, unreadable, non-object, `finished` or malformed state
+means "no task". The root session id must match the artifacts id pattern (no path separators).
+
+**`main_root_of(path)`.** For a non-existent path the nearest existing directory is used; `~` is expanded and every result is a realpath.
+`git rev-parse --show-toplevel --git-dir --git-common-dir` runs there; outside git the result is `None`. When `git-dir` equals
+`git-common-dir` (a main checkout, a submodule or a `--separate-git-dir` repo) the result is the toplevel. Otherwise the checkout is a
+linked worktree and the result is the first non-bare `worktree` entry of `git worktree list --porcelain`, falling back to
+`dirname(common-dir)` when its basename is `.git`, else the toplevel.
+
+**`redirect(cwd, root_sid)`.** Returns the matching path inside the worktree when the realpath of cwd is under the `main_root` of an
+active repo with an existing worktree, not under `main_root/.worktrees/` or `main_root/.git` (the longest matching `main_root` decides, as in agent-worktree), no path segment is `.agent-session` and `git check-ignore` does not ignore it.
+Nested-repo check: the cwd belongs to a state entry only when `main_root_of(cwd)` equals the entry's `main_root`, or is the entry's
+worktree or under it; a cwd inside an independent nested repo or a submodule under the main checkout is returned unchanged. `<wt>/<rel>` is used when that
+directory exists, else `<wt>`. Any error returns cwd unchanged. `do_spawn` calls it after validating cwd and before the trust check
+and `tab create --cwd`; `meta["cwd"]` is the redirected path, `meta["cwd_redirected_from"]` the requested one, and relative
+`--artifacts-dir` values still resolve against the requested cwd.
+
+**Artifacts.** `.agent-session/<root_sid>/<slug>/` under the git toplevel (or cwd), excluded via `.git/info/exclude`. Priority:
+`--artifacts-dir`, `--task SLUG`, inherited `HERDR_ARTIFACTS_DIR`, then the agent id for orchestrators/interactive agents.
+
+**Focus and notifications.** `--focus auto` (default for interactive agents) focuses the agent's tab; focus returns to the parent
+tab on close. A blocked or idle unfocused agent triggers one `herdr notification show` per episode.
+
+**Write guard R8** (`pre-write`, matcher `Edit|Write|MultiEdit|NotebookEdit`). For orchestrator kinds only: allow when the realpath
+is inside `HERDR_ARTIFACTS_DIR`, deny otherwise; fail closed on a missing or relative path, a bad payload, an exception, or an
+artifacts dir without a `.agent-session` part. R8 itself covers only the file tools; writes through Bash and Monitor are
+covered since 0.5.1 by the Bash guard below. The Implementer has a narrower Write scope: only `prompts/` and
+`implementation-<n>.md` inside the artifacts directory (`policy.write_scope_allows`), so plan.md, fix-tasks and the other
+artifacts are read-only for it. Since 0.2.1 no `--disallowedTools` list or agent definition names `MultiEdit`: Claude Code
+has no such tool and warns "Deny rule MultiEdit matches no tool" in every tab; the hook matcher keeps it (a matcher on a
+missing tool is silent).
+
+**Bash guard** (`pre-bash`, matcher `^(Bash|Monitor)$`, module `hooks/bash_guard.py`, since 0.5.1). Applies to the kinds in
+`policy.BASH_GUARDED_KINDS` (triage, research, planner, design, critic, implementer, test-strategy, test-review, review);
+Verify, Reproducer, `legacy`, `main` and the leaf kinds (`readonly`, `writer`, `worker`, `vault`, `verifier`) are never
+guarded. The hook parses the command (heredoc bodies removed, `$(`, backticks and process substitution denied, segments split
+on `; & && | || |& ( )`) and allows only an allow-list: read-only commands, read-only git subcommands, test runners
+(`python -m unittest|pytest`, `pytest`, `npm|pnpm|yarn|bun test`, `vitest`, `jest`, `go test`, `cargo test`, ...) without
+snapshot-update or `--fix` flags, and the herdr-agent, agent-report and vault CLIs (`setup`, `review --out` outside the
+artifacts dir and `gc --artifacts` without `--dry-run` are denied). Assigning protected env names (`HERDR_*`, `CLAUDE_*`,
+`GIT_*`, `PATH`, `LD_*`, `DYLD_*`, ...) is denied. Redirect targets and `tee` arguments must be absolute and resolve inside
+the artifacts dir (subject to the Implementer Write scope) or a temp root (`/tmp`, `/var/folders`, `$TMPDIR`), apart from
+`/dev/null` and the standard device files. Anything the parser cannot read, an unknown variable in a command word or write
+target, and any exception are denied (fail closed); the deny reason names the offending segment and tells the agent to
+delegate file changes to a writer. Opt out with `HERDR_AGENTS_BASH_GUARD=off` (read from the session's start environment;
+`HERDR_AGENTS=off` disables every hook).
+
+**Plan approval.** When a parent receives `planner` + `approved`, it writes a marker (`plan-approvals/<sid>.json`, TTL 30 min).
+`pre-exit-plan` consumes it once and answers `allow` with `updatedInput`, so ExitPlanMode skips the dialog.
+
+**Cascade and orphans.** `close_tree(agent_id)` closes descendants (not the agent) deepest first via `parent_agent_id`; it runs when
+an interactive agent dies, on `close`, and at session end. Every orchestrator spawn first closes orphans; `gc --orphans` and
+`gc --artifacts` do it on demand.
+
+**Agent definitions** live in `agents/*.md`, one per orchestrator kind, launched with `--agent herdr-agents:<name> --kind <kind>`.
+
+**Reproducer** (kind `reproducer`, agent `reproducer-orchestrator`, role `reproduce`). Reproduces a reported bug and never fixes
+it. Launched by `main`, `planner`, `research` and `implementer` (not by `triage`, `design`, `critic` or `verify`); it launches
+`readonly` (code reading), `verifier` (running the repro; told never to modify tracked files and to report exact commands, exit
+codes and output excerpts) and `vault`. Like the other orchestrators, the write guard limits its writes to `HERDR_ARTIFACTS_DIR`;
+scratch tests go there too. Result: `reproduction/<slug>.md` (verdict, environment, steps, commands and observed output,
+expected vs actual, a hypothesis of the cause, blockers). `done` statuses: `reproduced`, `not_reproduced`, `cannot_reproduce`
+(blocked: no environment, data or access), with `--path reproduction=<file>`; no format check at `done`.
+
+**Test Strategy** (kind `test-strategy`, agent `test-strategy-orchestrator`, role `test-strategy`, 0.4.0). Started by the
+Planner at its discretion after the draft `plan.md` and before the Critic (skipped for docs-only, config-only or single-module
+internal changes); not by `main`, like the Critic. It launches `readonly` and `vault`. It proposes a test only when the change
+introduces or changes a contract between modules, packages, processes, services, CLIs/hooks or file formats (or a multi-part user
+flow), a failure there would not be caught by either side's unit tests, and the infrastructure exists (or the user consents to
+adding it); cheapest level first (contract < integration < e2e), never blanket coverage. Result: `test-strategy-<n>.md` with
+`## Boundaries`, `## Proposed tasks` (`### S<n> <name>` blocks with the tasks-format fields plus `Level:`, `Covers:` and
+`Why not unit:`), `## Not covered` and `## Notes for the plan`. The Planner owns `plan.md`: it renumbers `S<n>` to `T<n>` and
+merges; the child never edits the plan. `done` statuses: `proposed` (at least one test task), `not_needed`, with
+`--path test_strategy=<file>`; no format check.
+
+**Test Review** (kind `test-review`, agent `test-review-orchestrator`, role `test-review`, 0.4.0). Started by the Implementer after
+all tasks pass acceptance and before `implementation-<n>.md`, only when tests were added or modified (otherwise the Implementer
+records `skipped (no tests written)`). It is static only: it launches `readonly` and `vault`, runs nothing, and judges the tests,
+not the production code. It blocks only with evidence: tautological assertions, the unit under test mocked, expectations copied
+from current output that contradict the requirement, a required behaviour not verified, or a cross-boundary test that does not
+cross its boundary. Overlap with agent-verify-loop: Test Review never reviews production-code correctness, style or performance
+(the verify-loop reviewer's lane) and never runs tests (verify-qa's lane). Result: `test-review-<n>.md` with `## Traceability`,
+`## Remarks` (`### TR<n> blocking | non-blocking - <name>`), from round 2 `## Previous remarks`, and `## Verdict`. `done`
+statuses: `passed`, `issues_found`, with `--path test_review=<file>`; no format check. The Implementer loops review, fix, review for
+at most 3 rounds per run, then asks the user (one more round, accept as is, or finish `failed`); `implementation-<n>.md` gains
+`## Test review` and writer answers gain `## Tests`.
+
+**Compat.** agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind` (`verifier`, `vault`); older versions run as `legacy`.
+
+## 14. 0.2.1 fixes
+
+**`worker` without `--kind` keeps 0.1.2 tools.** A role launched without `--kind` that infers to `worker` (any role that is not
+read-only, vault, verifier, orchestrator or `--delegate`; e.g. `herdr-agent run claude`) gets no `--disallowedTools`, exactly
+as in 0.1.2. Only an explicit `--kind worker` disables `Edit`, `Write` and `NotebookEdit` (escape: `HERDR_AGENTS_POLICY=legacy`).
+The kind itself (allow-list, `HERDR_AGENT_KIND=worker`, depth rules) is unchanged. The orchestrator skill starts its ordinary
+sub-agents with `--kind worker`, so in the orchestrator flow code still changes only through the Implementer.
+
+**Session-scoped `list` and `gc`.** `spawn` records `herdr_socket` (realpath of `HERDR_SOCKET_PATH`, else the `default`
+session's `socket_path` from `herdr session list --json`, else empty) and `root_session_id` in meta. `herdr.on_socket(path)`
+runs the herdr calls of the current thread against another session (`HERDR_SOCKET_PATH` in the child env); `sessions.py` holds
+the helpers. Only `server_not_running` from that socket means "the session is gone"; any other error keeps the agent.
+- `gc`: agents of the current session (and old metas without `herdr_socket`) as before; an agent of another session is kept
+  while that session runs (`keep <id> (herdr session <socket> is running)`) and treated as "tab gone" (still subject to
+  `--older-than`) once its server is not running. An old meta gone from the current session is removed only when no other
+  running session knows the agent; a failed query keeps it. `--close-idle` never touches another session.
+- Orphan sweep (`gc --orphans`, every orchestrator spawn): only agents of the current session.
+- `list`: the current session (old metas only while alive in it); `list --all` shows every meta with a `session` column and
+  its live state queried in its own session (`stopped` when that server is not running).
+With the current socket unknown, every agent counts as current (0.2.0 behaviour).
+
+**Durable done record (schema 1).** `herdr-agent done` writes the same JSON object, atomically with mode 0644, to:
+1. `<HERDR_AGENT_DIR>/done.json` (read by `wait`; removed when the parent closes the agent),
+2. `<artifacts_dir>/done/<agent_id>.json` when the agent has an artifacts dir, i.e.
+   `<git toplevel|cwd>/.agent-session/<root_session_id>/<task-slug>/done/<agent_id>.json`; it lives as long as the artifacts
+   (`gc --artifacts` removes it with the session dir),
+3. `<state_dir>/done/<root_session_id>/<agent_id>.json`, `state_dir` = `$HERDR_AGENTS_STATE_DIR` or
+   `${XDG_STATE_HOME:-~/.local/state}/herdr-agents`: a discovery index by root session; `gc --artifacts` prunes session dirs
+   older than `--older-than` (except the current root session).
+
+Writes 2 and 3 are best-effort (logged on failure); `done` succeeds once `done.json` is written. Agent ids and root session ids
+that are not path-safe (`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`) skip the durable copies. Readers must ignore unknown keys.
+
+```json
+{
+  "schema": 1,
+  "agent_id": "planner-1a2b3c",
+  "kind": "planner",
+  "role": "planner",
+  "agent": "herdr-agents:planner-orchestrator",
+  "status": "approved",
+  "result_file": "/abs/repo/.agent-session/<root>/<slug>/plan.md",
+  "paths": {"plan": "/abs/.../plan.md", "mockups": "/abs/.../mockups"},
+  "at_ns": 1764370000000000000,
+  "session_id": "<agent's Claude session id>",
+  "parent_session_id": "<spawning session id>",
+  "root_session_id": "<depth-0 session id>",
+  "parent_agent_id": null,
+  "depth": 1,
+  "cwd": "/abs/repo",
+  "artifacts_dir": "/abs/repo/.agent-session/<root>/<slug>",
+  "model": "opus",
+  "effort": "high",
+  "herdr_socket": "/Users/<u>/.config/herdr/herdr.sock"
+}
+```
+
+`status` is the done status (meta's own status is still `working` at that moment). Empty values are `null`.
+
+**Plan approval and the permission mode.** Claude Code restores the mode the session had right before plan mode, so a user who
+cycled auto → default → accept edits → plan comes back in accept edits. 0.2.1 does not restore an earlier mode; the
+plan-approved result (a `hint` line on stderr, a `hint` key with `--json`) and the orchestrator skill tell main to suggest
+shift+tab when the user's earlier mode was lost.
+
+## 15. Review orchestrator (0.5.0)
+
+**Goal.** Let the user review the working-tree changes on a page that looks like a GitHub PR "Files changed" view, also from a
+phone through Tailscale, and route the verdict back into the orchestrator flow. Integration stays 3.
+
+**Kind and statuses** (`policy.py`). Kind `review`, agent `review-orchestrator`, interactive. `ALLOWED["review"]` = `readonly`,
+`vault`; main may launch it. `DONE_STATUSES["review"]` = `approved`, `fixes_needed`, `needs_plan`, `cancelled`.
+`artifacts.FORMAT_FOR[("review", "fixes_needed")]` = fix-tasks, so the result file is checked like Verify's. `review` is in
+`ALLOWED_SUBCOMMANDS` of the pre-bash hook (not in plan mode) and in `setup.PERM_SUBCOMMANDS`.
+
+**Flow.** Main starts Review on the user's request only. Review runs `review serve` in the background, `review url` in the
+foreground, shows the URLs, and waits. After Submit it reads `review-<n>.json` and decides without asking: score <= 2 or a
+request for another approach or architecture -> `needs_plan` (Planner with `review-<n>.md`); any change request ->
+`fixes_needed` (`fix-tasks-<n>.md`, one task per comment or file, `Source finding: C<k>: ...`; main starts Implementer, then Verify
+as a first check); otherwise `approved`; stop, empty diff or git error -> `cancelled`. It never edits code or starts the
+Implementer or Planner (the allow-list forbids it).
+
+**Package** `herdragent/review/`: `diff.py` (git diff of the working tree against the base, untracked files, rename and binary
+handling), `store.py` (draft and result schemas, validation, excerpts, atomic 0600/0644 writes), `tailnet.py` (Tailscale Serve
+and tailnet-IP exposure), `server.py` (stdlib `ThreadingHTTPServer`), `cli.py` (`review serve|url|stop`), `assets/` (vanilla JS,
+hand-written GitHub-like CSS, vendored highlight.js 11.12.0 with its BSD-3 license and `vendor/VERSION`, `fixture.json` for the
+`?fixture=1` demo mode that keeps comments in `localStorage`).
+
+**CLI contract.** `review serve --repo ABS... [--base REF] --out ABS/review-<n>.json [--title T] [--expose auto|tailscale-serve|tailnet-ip|off]
+[--port N] [--no-open] [--idle-timeout S]`. Stdout, one flushed line each: `review: ready`, `url: <local>`, `url: <tailnet>`, `warning: <text>`.
+Exit 0 `review: submitted <out>`; 2 usage; 3 `review: git error: <msg>` or `review: empty diff` (`--out` not created); 4
+`review: stopped <stop|signal|idle-timeout>`. SIGTERM, SIGINT, SIGHUP exit 4 and drop the Tailscale mapping. After Submit the
+server answers the client, calls `shutdown()` from another thread and prints `review: submitted` after `serve_forever` returns.
+`review-<n>.draft.json` (comments saved on every change, restored after a restart) and `review-<n>.server.json` (`pid`, `port`,
+`token`, `urls`, `warnings`, `expose`, `tailscale_path`; later `stop_requested`, `exited: <reason>`) sit next to `--out`, mode 0600.
+`review url --out ABS [--wait S]` (default 20 s) removes the race with the ready line: it waits for `.server.json` and prints the
+same `url:`/`warning:` lines; exit 4 when the server already exited (`exited` stays in the file, so this returns quickly) or the wait
+ran out. `review stop --out ABS` marks `stop_requested`, verifies with `ps` that the pid is `review serve`, sends SIGTERM and exits 0
+(`review: stop sent to pid <pid>`, or `review: not running...`); for a dead process it removes the mapping itself.
+Env: `HERDR_REVIEW_EXPOSE` (default `auto`), `HERDR_REVIEW_IDLE_TIMEOUT` (default 86400), `HERDR_REVIEW_TAILSCALE` (binary; empty =
+do not look for Tailscale).
+
+**HTTP API** under `/herdr-review/<token>/`: `GET /` (page), `/assets/*`, `/api/review` (files, repos, restored draft),
+`/api/filediff`, `/api/file`; `PUT /api/draft`; `POST /api/submit` (`verdict` approve|comment|request_changes, `score` 1-5, `body`;
+a comment or request_changes review needs a summary or a comment; a second submit gets 409). Bodies are limited to 2 MiB, files to
+20 MiB (413). `review-<n>.json` (schema 1) holds title, `submitted_at`, `verdict`, `score`, `body`, `repos` (`name`, `path`,
+`base_ref`, `base_sha`), `files` and `comments` (`id`, `repo`, `path`, `side` old|new|file, `line`, `start_line`, `body`,
+`excerpt` of diff lines, timestamps).
+
+**Exposure** (`tailnet.py`). `auto`: `tailscale serve --bg --set-path /herdr-review/<token> http://127.0.0.1:<port>/herdr-review/<token>`
+when Tailscale runs, giving `https://<MagicDNS>/herdr-review/<token>/` beside the Herdr web UI root mapping. `tailnet-ip`: a second
+listener on the tailnet IPv4 address. A failed `serve` falls back to `tailnet-ip`, a missing Tailscale to `127.0.0.1` only, each with
+a `warning:`. Only the exact `--set-path /herdr-review/<token> off` removal is ever issued (never `off` without `--set-path`, never
+`--yes` or `reset`, which would break the Herdr web UI mapping). Stale `/herdr-review/` mappings whose proxy port no longer listens are
+removed on start. Busy-config errors are retried 3 times.
+
+**Security model.** Loopback bind, random token in the path (constant-time compare, 404 otherwise), `Host` must be a name the server
+knows (403), `Origin` of writes must match (403), headers `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`X-Frame-Options: DENY`; no CSP. No login: any tailnet device that knows the URL can submit. Accepted for a personal tailnet.
+
+**Risks.** A mapping survives SIGKILL or a reboot (cleanup on start, `review stop`, manual command in the README). A wrong Tailscale
+command could break the Herdr web UI (guarded as above, tested on a fake `tests/fakes/tailscale`). Pixel-level GitHub parity and
+browser behaviour are checked only by browser QA in Verify; there is no automated browser e2e.
+
+**Lost prompt fix (D20, `spawn.py`).** `ensure_submitted` returns `submitted` or `undelivered`. After the Enter delays are used up
+and the turn did not start, the input box is empty, the agent is idle (not blocked) and the transcript has no user record since
+`last_prompt_at_ns`, it re-sends the prompt with `herdr agent prompt` (log `<id>: prompt was lost, re-sending (k/n)`) and repeats the
+check, at most `HERDR_AGENT_RESEND_ATTEMPTS` times (default 2, `0` keeps the old behaviour). `send_prompt` then sets status `error`
+(`prompt was not delivered`), returns exit 1 with the hint `re-send with herdr-agent send <id> --prompt-file <file>` (`<agent dir>/prompt.md`
+for spawn, `undelivered-prompt.md` for a lost `send`/continue prompt) and keeps the tab. The fake herdr writes a user transcript record on
+submit so the guard can be tested.
+
+## 16. agent-worktree integration (0.5.2)
+
+**Goal.** Child tabs of a session that works in an agent-worktree task start in the worktree, while `.agent-session/` artifacts stay
+in the main checkout. Integration stays 3. herdr-agents only reads the agent-worktree state file; it imports none of its code.
+
+**State** (`worktree.py`). `${AGENT_WORKTREE_STATE_DIR:-${XDG_STATE_HOME:-~/.local/state}/agent-worktree}/sessions/<root_sid>.json`
+with `status: active` and `repos[]` (`main_root`, `worktree`, ...). A missing, unreadable, non-object, `finished` or malformed state
+means "no task". The root session id must match the artifacts id pattern (no path separators).
+
+**`main_root_of(path)`.** Realpath of the first non-bare `worktree` entry of `git -C <nearest existing dir of path> worktree list --porcelain`; fallback
+`dirname(--git-common-dir)` when its basename is `.git`; `None` outside git. A linked worktree is a checkout whose toplevel differs
+from its main_root.
+
+**`redirect(cwd, root_sid)`.** Returns the matching path inside the worktree when the realpath of cwd is under the `main_root` of an
+active repo with an existing worktree, not under `main_root/.worktrees/` or `main_root/.git` (the longest matching `main_root` decides, as in agent-worktree; a nested
+repo is not left alone), no path segment is `.agent-session` and `git check-ignore` does not ignore it. `<wt>/<rel>` is used when that
+directory exists, else `<wt>`. Any error returns cwd unchanged. `do_spawn` calls it after validating cwd and before the trust check
+and `tab create --cwd`; `meta["cwd"]` is the redirected path, `meta["cwd_redirected_from"]` the requested one, and relative
+`--artifacts-dir` values still resolve against the requested cwd.
+
+**Artifacts.** `artifacts.base_dir` returns `main_root_of(toplevel)`, so the `.agent-session/<root>/<task>` directory of a linked
+worktree is the main checkout's (it is git-excluded there and survives removing the worktree).
+
+**`list --json`.** Rows gain `cwd` (realpath of `meta.cwd` or `null`) and `root_session_id` (`null` when empty); corrupt rows get
+`null` for both. The text output is unchanged.
+
+**Bash guard.** `bash_guard.is_agent_worktree` accepts a resolved command only when its realpath is `AGENT_WORKTREE_CLI` (read from
+the hook env, for tests) or `<config>/plugins/cache/agent-worktree/agent-worktree/<version>/skills/agent-worktree/bin/agent-worktree`
+for `$HOME/.claude` or `CLAUDE_CONFIG_DIR`; a name suffix elsewhere does not count. Only `status` (`--json --session`), `map`
+(`--json --session --path`) and `list` (`--json --all`) pass; every other subcommand or flag (`ensure`, `start`, `finish`, ...) is
+denied.

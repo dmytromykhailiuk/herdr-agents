@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 
-from . import artifacts, core, policy, roles
+from . import artifacts, core, policy, roles, worktree
 from .core import EXIT_BLOCKED, EXIT_USAGE, die, log
 from .herdr import (HerdrError, agent_info, herdr, pane_tab, screen, start_watchdog, tab_focused,
                     wait_shell_ready)
@@ -181,6 +181,9 @@ def do_spawn(args, prompt):
     cwd = os.path.realpath(os.path.expanduser(args.cwd or os.getcwd()))
     if not os.path.isdir(cwd):
         die(f"cwd does not exist: {cwd}", EXIT_USAGE)
+    root_session_id = os.environ.get("HERDR_ROOT_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    requested_cwd = cwd
+    cwd = worktree.redirect(cwd, root_session_id)
     if not ensure_trusted(cwd):
         die(f"cwd is not trusted by Claude Code: {cwd}\n"
             f"An agent started there would lose its flags after the trust dialog. Ask the user to "
@@ -198,7 +201,7 @@ def do_spawn(args, prompt):
     d = agent_dir(aid)
     session_id = str(uuid.uuid4())
     try:
-        artifacts_dir = resolve_artifacts(args, cwd, kind, interactive, aid)
+        artifacts_dir = resolve_artifacts(args, requested_cwd, kind, interactive, aid)
     except BaseException:
         shutil.rmtree(d, ignore_errors=True)
         raise
@@ -216,9 +219,11 @@ def do_spawn(args, prompt):
         "kind": kind, "interactive": interactive, "focus": focus,
         "parent_agent_id": os.environ.get("HERDR_AGENT_ID") or None, "parent_tab_id": ptab,
         "artifacts_dir": artifacts_dir,
-        "root_session_id": os.environ.get("HERDR_ROOT_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
+        "root_session_id": root_session_id,
         "herdr_socket": current_socket(),
     }
+    if cwd != requested_cwd:
+        meta["cwd_redirected_from"] = requested_cwd
     save_meta(meta)
     core.atomic_write(os.path.join(d, "prompt.md"), prompt)
     settings_path = write_settings(d)

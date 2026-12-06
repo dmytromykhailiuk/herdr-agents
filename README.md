@@ -333,6 +333,16 @@ no user entry, the CLI re-sends the prompt (`<id>: prompt was lost, re-sending (
 hint `re-send with herdr-agent send <id> --prompt-file <file>` (`<agent dir>/prompt.md` for spawn, `<agent dir>/undelivered-prompt.md`
 for a lost `send` prompt); the tab is kept.
 
+### agent-worktree integration (0.5.2)
+
+When the `agent-worktree` plugin has an active task for the root session, herdr-agents reads its state file (read-only) and adapts three things:
+
+- **Child tab cwd.** `run` and `spawn` start the tab in the task worktree when the requested cwd is in the main checkout of a repo of the task (`<main_root>/<rel>` becomes `<worktree>/<rel>`; a subdirectory that does not exist in the worktree falls back to the worktree root). Paths inside `.worktrees/`, `.agent-session/` and git-ignored paths are left alone, as are repos without a worktree yet. `meta.json` records `cwd_redirected_from`.
+- **Artifacts stay in the main checkout.** The `.agent-session/` directory of a linked worktree is the one of the main checkout, so plans and results outlive `finish-task`.
+- **`list --json`** rows carry `cwd` (realpath) and `root_session_id`, which agent-worktree uses to find agents still running in a worktree.
+
+The state directory is `${AGENT_WORKTREE_STATE_DIR:-${XDG_STATE_HOME:-~/.local/state}/agent-worktree}`. A missing, corrupt or `finished` state means no task, and then nothing changes. Orchestrators may also run the read-only `agent-worktree status|map|list`, taken from the installed plugin in the Claude plugin cache.
+
 ## Configuration
 
 | Variable | Default | Effect |

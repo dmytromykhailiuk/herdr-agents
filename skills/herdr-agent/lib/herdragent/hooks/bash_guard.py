@@ -130,6 +130,13 @@ CARGO_DENIED = frozenset(("--config", "-Z", "--target-dir"))
 TEMP_ROOTS = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
 DEVICES = frozenset(("/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"))
 AGENT_REPORT_SUFFIX = "/skills/agent-report/bin/agent-report"
+AGENT_WORKTREE_TAIL = ("skills", "agent-worktree", "bin", "agent-worktree")
+AGENT_WORKTREE_READ = {
+    "status": frozenset(("--json", "--session")),
+    "map": frozenset(("--json", "--session", "--path")),
+    "list": frozenset(("--json", "--all")),
+}
+AGENT_WORKTREE_ENV_PREFIXES = ("PYTHON", "PYENV_", "AGENT_WORKTREE_", "LD_", "DYLD_")
 
 
 class Deny(Exception):
@@ -526,6 +533,8 @@ class _Guard:
         self.cwds = {start}
         self.vars = {"PWD": start if start else DYNAMIC, "OLDPWD": DYNAMIC}
         self.assign_values = []
+        self.assigned_names = set()
+        self.worktree_call = False
         self.cd_into_roots = False
         self.control = 0
         self.unconditional = True
@@ -541,6 +550,11 @@ class _Guard:
     def run(self, command):
         for seg in split_segments(Lexer(command).run()):
             self.segment(seg)
+        if self.worktree_call:
+            for name in sorted(self.assigned_names):
+                if name.startswith(AGENT_WORKTREE_ENV_PREFIXES):
+                    raise Deny(f"setting `{name}` in a command that runs `agent-worktree` is not allowed: it changes "
+                               "which interpreter or code the CLI runs")
 
     def segment(self, seg):
         redirects, words = [], []
@@ -645,6 +659,7 @@ class _Guard:
     def check_name(self, name):
         if protected(name):
             raise Deny(f"setting `{name}` is not allowed")
+        self.assigned_names.add(name)
 
     def for_header(self, words):
         name = words[0].bare() if words else None
@@ -857,6 +872,8 @@ class _Guard:
                 return
             if self.is_vault(resolved):
                 return self.vault(self.strict_args(extra, words))
+            if self.is_agent_worktree(resolved):
+                return self.agent_worktree(self.strict_args(extra, words))
             if "/" in name:
                 base = os.path.basename(name)
                 if base in RUNNER_PATH_NAMES or PYTHON_RE.fullmatch(base):
@@ -884,6 +901,34 @@ class _Guard:
         if not real.endswith(self.pre_tool.VAULT_CLI_SUFFIX) or not os.path.isfile(real):
             return False
         return any(_inside(real, root) for root in self.pre_tool.vault_trusted_roots(self.env))
+
+    def is_agent_worktree(self, real):
+        if not os.path.isfile(real):
+            return False
+        override = self.env.get("AGENT_WORKTREE_CLI")
+        if override and os.path.isfile(override) and real == os.path.realpath(override):
+            return True
+        home = self.env.get("HOME") or str(core.home())
+        configs = {os.path.realpath(os.path.join(home, ".claude")),
+                   os.path.realpath(str(core.claude_config_dir(self.env)))}
+        for config in configs:
+            root = os.path.join(config, "plugins", "cache", "agent-worktree", "agent-worktree")
+            if not _inside(real, root):
+                continue
+            parts = os.path.relpath(real, root).split(os.sep)
+            if len(parts) == 5 and parts[0] not in ("", ".", "..") and tuple(parts[1:]) == AGENT_WORKTREE_TAIL:
+                return True
+        return False
+
+    def agent_worktree(self, args):
+        sub = args[0] if args else None
+        allowed = AGENT_WORKTREE_READ.get(sub)
+        if allowed is None:
+            raise Deny(f"`agent-worktree {' '.join(args[:1])}` is not a read-only agent-worktree command")
+        for a in args[1:]:
+            if a.startswith("-") and a.split("=", 1)[0] not in allowed:
+                raise Deny(f"`agent-worktree {sub} {a.split('=', 1)[0]}` is not a read-only agent-worktree command")
+        self.worktree_call = True
 
     def vault(self, args):
         sub = args[0] if args else None

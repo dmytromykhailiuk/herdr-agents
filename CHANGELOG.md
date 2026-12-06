@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.2 - 2026-12-06
+
+Integration stays 3.
+
+- agent-worktree integration (read-only, no dependency on the plugin's code): when the root session has an active agent-worktree task (`${AGENT_WORKTREE_STATE_DIR:-${XDG_STATE_HOME:-~/.local/state}/agent-worktree}/sessions/<root_session_id>.json`), `run` and `spawn` start the child tab in the matching directory of the task worktree when the requested cwd is in the main checkout of an active repo (a subdirectory missing in the worktree falls back to the worktree root; `.agent-session` and git-ignored paths are never redirected). `meta.json` records `cwd_redirected_from`. Without a state file nothing changes.
+- The artifacts base directory (`.agent-session/`) of a linked worktree is now the repository's main checkout, so plans, results and reviews survive removing the worktree.
+- `list --json` rows gain `cwd` (realpath) and `root_session_id` from `meta.json` (`null` when unknown, and for corrupt rows).
+- Bash guard: orchestrators may run the read-only `agent-worktree status|map|list` (`--json`, `--session`, `--path`, `--all`), bound to the realpath of the installed plugin in the Claude plugin cache (or `AGENT_WORKTREE_CLI`), not to a name suffix; `ensure`, `start`, `finish` and the other subcommands stay denied.
+- Bash guard: a command that runs `agent-worktree` is denied when it sets a `PYTHON*`, `PYENV_*`, `AGENT_WORKTREE_*`, `LD_*` or `DYLD_*` variable in any form (prefix, `env`, `export`, `read`, `printf -v`, after `cd`, in a loop), so the CLI cannot be pointed at a self-authored `sitecustomize.py` or interpreter. Recognising the CLI through `AGENT_WORKTREE_CLI` uses only the hook process's environment.
+- The `.agent-session` exemption of the worktree redirect applies only below the repository's main root, so a repo located under a `.agent-session` folder is still redirected.
+
 ## 0.5.1 - 2026-12-06
 
 Integration stays 3.

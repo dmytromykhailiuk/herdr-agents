@@ -134,7 +134,7 @@ def cmd_list(args):
     rows = []
     for name, meta in iter_metas():
         if meta is None:
-            row = {"id": name, "status": "corrupt", "live": "?"}
+            row = {"id": name, "status": "corrupt", "live": "?", "cwd": None, "root_session_id": None}
             if show_all:
                 row["session"] = "?"
             rows.append(row)
@@ -149,7 +149,9 @@ def cmd_list(args):
         else:
             continue
         row = {"id": name, "status": meta.get("status"), "live": live, "tab": meta.get("tab_id"),
-               "age_min": round((time.time() - meta.get("created_at", time.time())) / 60, 1)}
+               "age_min": round((time.time() - meta.get("created_at", time.time())) / 60, 1),
+               "cwd": os.path.realpath(meta["cwd"]) if meta.get("cwd") else None,
+               "root_session_id": meta.get("root_session_id") or None}
         if show_all:
             row["session"] = sock or "?"
         rows.append(row)

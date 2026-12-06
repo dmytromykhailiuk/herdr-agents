@@ -154,7 +154,16 @@ class PathsTest(IsolatedTestCase):
         git("worktree", "add", "-q", str(wt), cwd=self.repo)
         self.assertTrue(artifacts.ensure_excluded(wt))
         self.assertIn(".agent-session/", self.exclude.read_text(encoding="utf-8"))
-        self.assertEqual(artifacts.root_dir(wt, "s"), wt / ".agent-session" / "s")
+        self.assertEqual(artifacts.root_dir(wt, "s"), self.repo / ".agent-session" / "s")
+
+    def test_base_dir_of_linked_worktree_is_the_main_checkout(self):
+        git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "i", cwd=self.repo)
+        wt = self.root / "wt"
+        git("worktree", "add", "-q", str(wt), cwd=self.repo)
+        (wt / "sub").mkdir()
+        for path in (wt, wt / "sub", self.repo, self.repo / "sub"):
+            with self.subTest(path=str(path)):
+                self.assertEqual(artifacts.base_dir(path), self.repo)
 
     def test_current_dir(self):
         self.assertIsNone(artifacts.current_dir({}))
