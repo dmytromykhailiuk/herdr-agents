@@ -57,6 +57,33 @@ class KindsTest(unittest.TestCase):
             self.assertFalse(policy.default_interactive(k), k)
 
 
+class BashGuardPolicyTest(unittest.TestCase):
+    def test_guarded_kinds(self):
+        self.assertEqual(policy.BASH_GUARDED_KINDS,
+                         ("triage", "research", "planner", "design", "critic", "implementer", "test-strategy",
+                          "test-review", "review"))
+        self.assertEqual(set(policy.BASH_GUARDED_KINDS), set(policy.ORCHESTRATOR_KINDS) - {"verify", "reproducer"})
+
+    def test_guards_bash(self):
+        for kind in policy.BASH_GUARDED_KINDS:
+            self.assertTrue(policy.guards_bash(kind), kind)
+        for kind in policy.LEAF_KINDS + ("legacy", "main", "verify", "reproducer", None, "", "bogus"):
+            self.assertFalse(policy.guards_bash(kind), kind)
+
+    def test_write_scope_implementer(self):
+        for rel in ("prompts/x.md", "prompts/sub/y.md", "implementation-1.md", "implementation-12.md"):
+            self.assertTrue(policy.write_scope_allows("implementer", rel), rel)
+        for rel in ("plan.md", "fix-tasks-1.md", "implementation-x.md", "implementation-.md", "implementation-1.md.bak",
+                    "notes.md", "prompts", "prompts/", "sub/implementation-1.md", "prompts/../plan.md", "../x.md",
+                    "/abs/prompts/x.md", ".", ""):
+            self.assertFalse(policy.write_scope_allows("implementer", rel), rel)
+
+    def test_write_scope_other_kinds(self):
+        for kind in ("planner", "triage", "review", "verify", "reproducer", "writer", None):
+            for rel in ("plan.md", "notes.md", "prompts/x.md", "implementation-1.md"):
+                self.assertTrue(policy.write_scope_allows(kind, rel), (kind, rel))
+
+
 class CheckSpawnTest(unittest.TestCase):
     def test_full_matrix(self):
         for parent, allowed in EXPECTED.items():

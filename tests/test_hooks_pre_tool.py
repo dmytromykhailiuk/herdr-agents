@@ -5,7 +5,10 @@ import subprocess
 import sys
 import time
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 from _base import CLI, LIB, IsolatedTestCase, Result
 
@@ -187,6 +190,19 @@ class PreBashCase(IsolatedTestCase):
 
     def assert_silent(self, command, **kw):
         self.assertEqual(self.bash(command, **kw).stdout, "", f"allowed: {command!r}")
+
+    def assert_denied(self, command, **kw):
+        r = self.bash(command, **kw)
+        self.assertTrue(r.stdout, f"not denied: {command!r}")
+        return self.guard_reason(r)
+
+    def guard_reason(self, r):
+        out = r.json()["hookSpecificOutput"]
+        self.assertEqual(set(out), {"hookEventName", "permissionDecision", "permissionDecisionReason"})
+        self.assertEqual(out["hookEventName"], "PreToolUse")
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertRegex(out["permissionDecisionReason"], r"^Orchestrator Bash guard \([a-z-]+\): ")
+        return out["permissionDecisionReason"]
 
 
 class PreBashTest(PreBashCase):
@@ -544,7 +560,8 @@ class PreBashKindTest(PreBashCase):
         adir.mkdir(parents=True, exist_ok=True)
         self.adir = adir
         self.repo = str(adir.parents[2])
-        return self.herdr_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_KIND="review", HERDR_ARTIFACTS_DIR=str(adir), **extra)
+        return self.herdr_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_KIND="review", HERDR_ARTIFACTS_DIR=str(adir),
+                              HERDR_AGENT=str(CLI), **extra)
 
     def test_review_allowed_only_with_out_inside_artifacts_dir(self):
         cli = shlex.quote(str(CLI))
@@ -563,11 +580,14 @@ class PreBashKindTest(PreBashCase):
             with self.subTest(command):
                 self.assert_allowed(command, env=env)
                 self.assert_silent(command, mode="plan", env=env)
-        self.assert_silent(f"{self.foreign} review serve --repo {self.repo} --out {shlex.quote(inside)}", env=env)
+        self.assert_denied(f"{self.foreign} review serve --repo {self.repo} --out {shlex.quote(inside)}", env=env)
+        self.assert_silent(f"{self.foreign} review serve --repo {self.repo} --out {shlex.quote(inside)}",
+                           env=self.review_env(HERDR_AGENTS_BASH_GUARD="off"))
 
-    def test_review_not_auto_allowed_for_other_out(self):
+    def test_review_other_out_denied_and_not_auto_allowed(self):
         cli = shlex.quote(str(CLI))
         env = self.review_env()
+        unguarded = self.review_env(HERDR_AGENTS_BASH_GUARD="off")
         outside = self.root / "elsewhere"
         outside.mkdir()
         (self.adir / "link").symlink_to(outside)
@@ -581,23 +601,27 @@ class PreBashKindTest(PreBashCase):
             "review-1.json",
             "\"$HOME/review-1.json\"",
             "\"$HERDR_ARTIFACTS_DIRX/review-1.json\"",
-            "\"$HERDR_ARTIFACTS_DIR\"",
             "'~/review-1.json'",
         ):
             for sub in (f"serve --repo {self.repo}", "url", "stop"):
                 command = f"{cli} review {sub} --out {out}"
                 with self.subTest(command):
-                    self.assert_silent(command, env=env)
+                    self.assert_denied(command, env=env)
+                    self.assert_silent(command, env=unguarded)
+        for command in (f"{cli} review serve --repo {self.repo}",
+                        f"{cli} review serve --repo {self.repo} --out \"$HERDR_ARTIFACTS_DIR\""):
+            with self.subTest(command):
+                self.assert_silent(command, env=env)
         inside = f"{self.adir}/review-1.json"
         for command in (
-            f"{cli} review serve --repo {self.repo}",
             f"{cli} review serve --repo {self.repo} --out",
             f"{cli} review serve --repo {self.repo} --out {inside} --out /tmp/x.json",
             f"{cli} review serve --repo {self.repo} --out /tmp/x.json --out {inside}",
             f"{cli} review serve --repo {self.repo} --out=/tmp/x.json",
         ):
             with self.subTest(command):
-                self.assert_silent(command, env=env)
+                self.assert_denied(command, env=env)
+                self.assert_silent(command, env=unguarded)
 
     def test_review_not_auto_allowed_without_artifacts_dir(self):
         cli = shlex.quote(str(CLI))
@@ -628,8 +652,13 @@ class PreBashKindTest(PreBashCase):
         deep = self.adir / "a" / "b"
         deep.mkdir(parents=True)
         (self.adir / "deeplink").symlink_to(deep)
-        for out in ("\"$HERDR_ARTIFACTS_DIR/link/../../x.json\"", f"{self.adir}/link/../../x.json",
-                    "\"$HERDR_ARTIFACTS_DIR/deeplink/../../x.json\"", f"{self.adir}/deeplink/../../x.json",
+        unguarded = self.review_env(HERDR_AGENTS_BASH_GUARD="off")
+        for out in ("\"$HERDR_ARTIFACTS_DIR/link/../../x.json\"", f"{self.adir}/link/../../x.json"):
+            command = f"{cli} review serve --repo {self.repo} --out {out}"
+            with self.subTest(command):
+                self.assert_denied(command, env=env)
+                self.assert_silent(command, env=unguarded)
+        for out in ("\"$HERDR_ARTIFACTS_DIR/deeplink/../../x.json\"", f"{self.adir}/deeplink/../../x.json",
                     f"{self.adir}/./sub/../review-1.json"):
             command = f"{cli} review serve --repo {self.repo} --out {out}"
             with self.subTest(command):
@@ -732,6 +761,132 @@ class PreBashKindTest(PreBashCase):
                 self.assert_silent(command, mode="plan")
 
 
+class PreBashGuardTest(PreBashCase):
+    GUARDED = ("triage", "research", "planner", "design", "critic", "implementer", "test-strategy",
+               "test-review", "review")
+    UNGUARDED = ("verify", "reproducer", "writer", "worker", "readonly", "vault", "verifier", "legacy")
+
+    def setUp(self):
+        super().setUp()
+        self.adir = self.root / "repo" / ".agent-session" / "s1" / "task"
+        self.adir.mkdir(parents=True)
+
+    def kind_env(self, kind="implementer", **extra):
+        extra.setdefault("CLAUDE_PROJECT_DIR", str(self.root / "repo"))
+        return self.herdr_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_KIND=kind, HERDR_ARTIFACTS_DIR=str(self.adir),
+                              HERDR_AGENT=str(CLI), **extra)
+
+    def monitor(self, tool_input, env):
+        payload = {"session_id": "s1", "tool_name": "Monitor", "permission_mode": "default",
+                   "cwd": str(self.root / "repo"), "tool_input": tool_input}
+        r = self.run_hook("pre-bash", payload, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def test_deny_shape_for_every_guarded_kind(self):
+        for kind in self.GUARDED:
+            for command in ("sed -i x /repo/a.py", "echo x > /repo/a.py", "git checkout -- a.py", "rm -rf /repo"):
+                with self.subTest(kind=kind, command=command):
+                    reason = self.assert_denied(command, env=self.kind_env(kind))
+                    self.assertTrue(reason.startswith(f"Orchestrator Bash guard ({kind}): "), reason)
+                    self.assertTrue(reason.endswith("Delegate file changes to a writer agent."), reason)
+
+    def test_unguarded_kinds_and_main_not_denied(self):
+        envs = [(kind, self.kind_env(kind)) for kind in self.UNGUARDED]
+        envs += [("main-herdr", self.herdr_env()), ("main", self.make_env()),
+                 ("main-with-artifacts", self.herdr_env(HERDR_ARTIFACTS_DIR=str(self.adir)))]
+        for name, env in envs:
+            for command in ("sed -i x /repo/a.py", "echo x > /repo/a.py", "rm -rf /repo/build"):
+                with self.subTest(kind=name, command=command):
+                    self.assert_silent(command, env=env)
+
+    def test_read_only_command_passes_without_decision(self):
+        for command in ("git status --short", "ls -la /repo", "grep -rn x /repo | head -5"):
+            with self.subTest(command):
+                self.assert_silent(command, env=self.kind_env())
+
+    def test_monitor_guarded_like_bash(self):
+        command = {"command": "sed -i x /repo/a.py", "description": "x"}
+        reason = self.guard_reason(self.monitor(command, self.kind_env("implementer")))
+        self.assertTrue(reason.startswith("Orchestrator Bash guard (implementer): "), reason)
+        self.assertEqual(self.monitor(command, self.kind_env("writer")).stdout, "")
+        self.assertEqual(self.monitor({"ws": "w1"}, self.kind_env("implementer")).stdout, "")
+        self.guard_reason(self.monitor("sed -i x /repo/a.py", self.kind_env("implementer")))
+        self.guard_reason(self.monitor({"command": 5}, self.kind_env("implementer")))
+
+    def test_monitor_never_auto_allowed(self):
+        cli = shlex.quote(str(CLI))
+        for env in (self.kind_env("implementer"), self.kind_env("writer"), self.herdr_env(), self.make_env()):
+            for command in (f"{cli} status x", "\"$HERDR_AGENT\" artifacts", f"{self.link} artifacts"):
+                with self.subTest(kind=env.get("HERDR_AGENT_KIND"), command=command):
+                    self.assertEqual(self.monitor({"command": command}, env).stdout, "")
+        self.assert_allowed(f"{cli} status x", env=self.kind_env("implementer"))
+
+    def test_opt_outs(self):
+        for extra in ({"HERDR_AGENTS_BASH_GUARD": "off"}, {"HERDR_AGENTS": "off"}):
+            with self.subTest(extra):
+                env = self.kind_env("implementer", **extra)
+                self.assert_silent("sed -i x /repo/a.py", env=env)
+                self.assertEqual(self.monitor({"command": "sed -i x /repo/a.py"}, env).stdout, "")
+        self.assert_denied("sed -i x /repo/a.py", env=self.kind_env("implementer", HERDR_AGENTS_BASH_GUARD="on"))
+
+    def test_garbage_payload_denies(self):
+        for raw in ("not json", "[]", "5", json.dumps({"tool_name": "Bash", "tool_input": "ls"}),
+                    json.dumps({"tool_name": "Bash", "tool_input": {"command": 5}}),
+                    json.dumps({"tool_name": "Bash", "tool_input": {}}), json.dumps({"tool_name": "Bash"})):
+            with self.subTest(raw):
+                r = self.run_hook("pre-bash", raw, env=self.kind_env("planner"))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(self.guard_reason(r).startswith("Orchestrator Bash guard (planner): "))
+        for raw in ("not json", json.dumps({"tool_name": "Bash", "tool_input": "ls"})):
+            with self.subTest(raw=raw, kind="writer"):
+                self.assertEqual(self.run_hook("pre-bash", raw, env=self.kind_env("writer")).stdout, "")
+
+    def test_guard_exception_fails_closed(self):
+        if str(LIB) not in sys.path:
+            sys.path.insert(0, str(LIB))
+        from herdragent.hooks import bash_guard, pre_tool
+        raw = json.dumps({"tool_name": "Bash", "cwd": str(self.root / "repo"), "tool_input": {"command": "ls"}})
+        out = StringIO()
+        with mock.patch.object(bash_guard, "check", side_effect=RuntimeError("boom")), redirect_stdout(out):
+            pre_tool.pre_bash(raw, self.kind_env("implementer"))
+        decision = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertEqual(decision["permissionDecision"], "deny")
+        self.assertTrue(decision["permissionDecisionReason"].startswith("Orchestrator Bash guard (implementer): "),
+                        decision["permissionDecisionReason"])
+
+    def test_allowed_cli_commands_keep_auto_allow(self):
+        for kind in ("implementer", "planner", "review"):
+            env = self.kind_env(kind)
+            for command in (
+                "\"$HERDR_AGENT\" done --status done --result-file \"$HERDR_ARTIFACTS_DIR/implementation-1.md\"",
+                f"{shlex.quote(str(CLI))} done --status approved --result-file {self.adir}/plan.md",
+                "\"$HERDR_AGENT\" artifacts",
+            ):
+                with self.subTest(kind=kind, command=command):
+                    self.assert_allowed(command, env=env)
+
+    def test_kind_reset_launch_denied(self):
+        command = ("HERDR_AGENT_KIND= HERDR_AGENT_DEPTH=0 \"$HERDR_AGENT\" run x --kind legacy "
+                   "--prompt-file /tmp/p.md")
+        reason = self.assert_denied(command, env=self.kind_env("planner"))
+        self.assertIn("HERDR_AGENT_KIND", reason)
+        self.assertTrue(reason.startswith("Orchestrator Bash guard (planner): "))
+
+    def test_guarded_timing_under_300ms(self):
+        data = json.dumps({"tool_name": "Bash", "cwd": str(self.root / "repo"),
+                           "tool_input": {"command": "git status --short && git diff --stat"}})
+        best = None
+        for _ in range(5):
+            t0 = time.perf_counter()
+            p = subprocess.run([sys.executable, str(CLI), "hook", "pre-bash"], input=data,
+                               env=self.kind_env("implementer"), capture_output=True, text=True, timeout=30)
+            elapsed = time.perf_counter() - t0
+            self.assertEqual(p.stdout, "")
+            best = elapsed if best is None else min(best, elapsed)
+        self.assertLess(best, 0.3, f"guarded pre-bash took {best * 1000:.0f} ms")
+
+
 class PreWriteTest(IsolatedTestCase):
     def setUp(self):
         super().setUp()
@@ -819,6 +974,28 @@ class PreWriteTest(IsolatedTestCase):
                 self.assertIsNone(self.decision(self.repo / "src.py", env=self.kind_env(kind)))
         self.assertIsNone(self.decision(self.repo / "src.py", env=self.herdr_env()))
         self.assertIsNone(self.decision(self.repo / "src.py", env=self.make_env()))
+
+    def test_implementer_write_scope(self):
+        env = self.kind_env("implementer")
+        for tool in ("Write", "Edit"):
+            for path in (self.adir / "prompts" / "x.md", self.adir / "prompts" / "sub" / "y.md",
+                         self.adir / "implementation-3.md"):
+                with self.subTest(tool=tool, path=path):
+                    self.assertEqual(self.decision(path, tool=tool, env=env), "allow")
+            for path in (self.adir / "plan.md", self.adir / "implementation-x.md", self.adir / "notes.md",
+                         self.adir / "fix-tasks-1.md", self.adir / "prompts"):
+                with self.subTest(tool=tool, path=path):
+                    out = self.hook(path, tool=tool, env=env).json()["hookSpecificOutput"]
+                    self.assertEqual(out["permissionDecision"], "deny")
+                    self.assertIn("implementer may write only prompts/ and implementation-<n>.md",
+                                  out["permissionDecisionReason"])
+        self.assertEqual(self.decision(self.repo / "src.py", env=env), "deny")
+
+    def test_planner_write_scope_unchanged(self):
+        env = self.kind_env("planner")
+        for path in (self.adir / "plan.md", self.adir / "notes.md", self.adir / "implementation-x.md"):
+            with self.subTest(path=path):
+                self.assertEqual(self.decision(path, env=env), "allow")
 
     def test_opt_outs(self):
         env = self.kind_env(HERDR_AGENTS_AUTO_ALLOW="off")

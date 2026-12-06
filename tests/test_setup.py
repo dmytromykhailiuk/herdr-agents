@@ -83,7 +83,7 @@ class HookPermsTest(SetupTestCase):
         self.assertEqual(cmds[1], ("SessionEnd", "^(prompt_input_exit|logout)$",
                                    f"'{self.cli}' hook session-end", 5))
         self.assertEqual(cmds[2], ("PreToolUse", "^(Agent|Task)$", f"'{self.cli}' hook pre-agent", 5))
-        self.assertEqual(cmds[3], ("PreToolUse", "^Bash$", f"'{self.cli}' hook pre-bash", 5))
+        self.assertEqual(cmds[3], ("PreToolUse", "^(Bash|Monitor)$", f"'{self.cli}' hook pre-bash", 5))
         self.assertEqual(cmds[4], ("PreToolUse", "^(Edit|Write|MultiEdit|NotebookEdit)$",
                                    f"'{self.cli}' hook pre-write", 5))
         self.assertEqual(cmds[5], ("PreToolUse", "^ExitPlanMode$", f"'{self.cli}' hook pre-exit-plan", 5))
@@ -163,6 +163,22 @@ class HookPermsTest(SetupTestCase):
         self.assertEqual(len(cmds), 6)
         self.assertTrue(all(str(moved) in c[2] for c in cmds))
         self.assertFalse(any(str(self.cli) in r for r in data["permissions"]["allow"]))
+
+    def test_old_bash_matcher_upgraded_on_rerun(self):
+        p = self.setup_cmd("setup", "--only", "hook")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        data = self.settings_data()
+        groups = [g for g in data["hooks"]["PreToolUse"] if g["matcher"] == "^(Bash|Monitor)$"]
+        self.assertEqual(len(groups), 1)
+        groups[0]["matcher"] = "^Bash$"
+        self.settings.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        p = self.setup_cmd("setup", "--only", "hook")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        cmds = self.hook_commands(self.settings_data())
+        self.assertEqual(len(cmds), 6)
+        pre_bash = [c for c in cmds if c[2].endswith("hook pre-bash")]
+        self.assertEqual(pre_bash, [("PreToolUse", "^(Bash|Monitor)$", f"'{self.cli}' hook pre-bash", 5)])
+        self.assertFalse(any(c[1] == "^Bash$" for c in cmds))
 
     def test_backup_created_once(self):
         self.settings.write_text('{"model": "opus"}', encoding="utf-8")

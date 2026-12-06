@@ -61,7 +61,8 @@ herdr-agents/
     hooks/__init__.py
     hooks/common.py    read stdin payload safely, is_main_session(payload, env), in_herdr(env), emit_json, never-raise wrapper
     hooks/session_start.py  injection (startup|clear|compact) + CLAUDE_ENV_FILE export + main-session recording (all sources)
-    hooks/pre_tool.py  pre-agent (Agent/Task redirect) and pre-bash (auto-allow) decisions
+    hooks/pre_tool.py  pre-agent (Agent/Task redirect) and pre-bash (auto-allow, orchestrator Bash guard) decisions
+    hooks/bash_guard.py  pure `check(command, env, kind, cwd)`: allow-list parser behind the orchestrator Bash guard
     hooks/stop.py      per-agent Stop hook (port of stop_hook.py) → result.md/result.json/turns.jsonl
     herdrconfig.py     config.toml path (HERDR_CONFIG_PATH | ~/.config/herdr/config.toml), line-based ensure_resume_on(),
                        reload_config()
@@ -195,7 +196,7 @@ map `model` (if given) and `effort`; output:
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
  "permissionDecisionReason":"Inside Herdr, sub-agents run through herdr-agent, not the Agent tool (this includes plan mode). Run this Bash command instead (run_in_background: true; one Bash call per agent for parallel work): '<CLI>' run explore --model haiku --prompt-file '<file>'. The explore/plan roles are read-only (Edit/Write/NotebookEdit disabled) and are the plan-mode equivalents of the built-in Explore/Plan agents. Its stdout is the agent's final report."}}
 ```
-**pre-bash** (matcher `^Bash$`). Fast path: return unless `"herdr-agent"` occurs in the raw stdin. Allow iff: `HERDR_AGENTS_AUTO_ALLOW`
+**pre-bash** (matcher `^(Bash|Monitor)$`; the auto-allow below is Bash-only). Fast path: return unless `"herdr-agent"` occurs in the raw stdin. Allow iff: `HERDR_AGENTS_AUTO_ALLOW`
 not off; `shlex.split` succeeds; no shell metacharacters outside quotes (`; & | \` $( > < \n`) — exception: none; argv[0]
 realpath == CLI realpath (or the `~/.local/bin` symlink resolving to it, or `$HERDR_AGENT` literal expanded by the hook);
 subcommand ∈ {run, spawn, wait, send, status, result, list, screen, close, gc, path, version}; in plan mode
@@ -266,7 +267,7 @@ errors ignored when no server runs.
         ]
       },
       {
-        "matcher": "^Bash$",
+        "matcher": "^(Bash|Monitor)$",
         "hooks": [
           {"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/herdr-agent/bin/herdr-agent\" hook pre-bash", "timeout": 5}
         ]
@@ -328,6 +329,7 @@ Per-agent `settings.json` (written by spawn, unchanged shape):
 | `HERDR_AGENTS_REDIRECT` | on | Agent-tool redirect |
 | `HERDR_AGENTS_PASSTHROUGH` | `claude-code-guide,statusline-setup` | subagent types allowed through the Agent tool in Herdr |
 | `HERDR_AGENTS_AUTO_ALLOW` | on | pre-bash auto-allow |
+| `HERDR_AGENTS_BASH_GUARD` | on | `off` disables the orchestrator Bash guard (`pre-bash` deny path) |
 | `HERDR_AGENTS_RECORD` | on | main-session recording |
 | `HERDR_AGENTS_RESTORE` | on | startup restore |
 | `HERDR_AGENTS_RESTORE_GRACE_S` | 600 | how long the startup hook polls for restored panes |
@@ -546,11 +548,27 @@ tab on close. A blocked or idle unfocused agent triggers one `herdr notification
 
 **Write guard R8** (`pre-write`, matcher `Edit|Write|MultiEdit|NotebookEdit`). For orchestrator kinds only: allow when the realpath
 is inside `HERDR_ARTIFACTS_DIR`, deny otherwise; fail closed on a missing or relative path, a bad payload, an exception, or an
-artifacts dir without a `.agent-session` part. R8 does not cover writes through Bash (`echo > file`, `tee`, `sed -i`, ...): the
-orchestrator agent definitions disallow `Edit` and `NotebookEdit` and prompt the model not to write elsewhere, but a
-Bash redirect is not intercepted. Since 0.2.1 no `--disallowedTools` list or agent definition names `MultiEdit`: Claude Code
+artifacts dir without a `.agent-session` part. R8 itself covers only the file tools; writes through Bash and Monitor are
+covered since 0.5.1 by the Bash guard below. The Implementer has a narrower Write scope: only `prompts/` and
+`implementation-<n>.md` inside the artifacts directory (`policy.write_scope_allows`), so plan.md, fix-tasks and the other
+artifacts are read-only for it. Since 0.2.1 no `--disallowedTools` list or agent definition names `MultiEdit`: Claude Code
 has no such tool and warns "Deny rule MultiEdit matches no tool" in every tab; the hook matcher keeps it (a matcher on a
 missing tool is silent).
+
+**Bash guard** (`pre-bash`, matcher `^(Bash|Monitor)$`, module `hooks/bash_guard.py`, since 0.5.1). Applies to the kinds in
+`policy.BASH_GUARDED_KINDS` (triage, research, planner, design, critic, implementer, test-strategy, test-review, review);
+Verify, Reproducer, `legacy`, `main` and the leaf kinds (`readonly`, `writer`, `worker`, `vault`, `verifier`) are never
+guarded. The hook parses the command (heredoc bodies removed, `$(`, backticks and process substitution denied, segments split
+on `; & && | || |& ( )`) and allows only an allow-list: read-only commands, read-only git subcommands, test runners
+(`python -m unittest|pytest`, `pytest`, `npm|pnpm|yarn|bun test`, `vitest`, `jest`, `go test`, `cargo test`, ...) without
+snapshot-update or `--fix` flags, and the herdr-agent, agent-report and vault CLIs (`setup`, `review --out` outside the
+artifacts dir and `gc --artifacts` without `--dry-run` are denied). Assigning protected env names (`HERDR_*`, `CLAUDE_*`,
+`GIT_*`, `PATH`, `LD_*`, `DYLD_*`, ...) is denied. Redirect targets and `tee` arguments must be absolute and resolve inside
+the artifacts dir (subject to the Implementer Write scope) or a temp root (`/tmp`, `/var/folders`, `$TMPDIR`), apart from
+`/dev/null` and the standard device files. Anything the parser cannot read, an unknown variable in a command word or write
+target, and any exception are denied (fail closed); the deny reason names the offending segment and tells the agent to
+delegate file changes to a writer. Opt out with `HERDR_AGENTS_BASH_GUARD=off` (read from the session's start environment;
+`HERDR_AGENTS=off` disables every hook).
 
 **Plan approval.** When a parent receives `planner` + `approved`, it writes a marker (`plan-approvals/<sid>.json`, TTL 30 min).
 `pre-exit-plan` consumes it once and answers `allow` with `updatedInput`, so ExitPlanMode skips the dialog.

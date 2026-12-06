@@ -342,9 +342,9 @@ class ShimTest(IsolatedTestCase):
         from _base import CLI
         v = self.run_cli("version")
         self.assertEqual(v.returncode, 0, v.stderr)
-        self.assertIn("0.5.0", v.stdout)
+        self.assertIn("0.5.1", v.stdout)
         j = self.run_cli("version", "--json")
-        self.assertEqual(j.json(), {"version": "0.5.0", "integration": 3})
+        self.assertEqual(j.json(), {"version": "0.5.1", "integration": 3})
         p = self.run_cli("path")
         self.assertEqual(p.stdout.strip(), str(CLI))
 

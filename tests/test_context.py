@@ -198,5 +198,35 @@ class BuildContextTest(unittest.TestCase):
             core.CLI_PATH = saved
 
 
+class KindContextBashGuardTest(unittest.TestCase):
+    def ctx(self, kind):
+        return context.kind_context(kind, env={"HERDR_ARTIFACTS_DIR": "/tmp/a"}, cli=CLI)
+
+    def test_guarded_kinds_get_bash_rule(self):
+        from herdragent import policy
+        for kind in policy.BASH_GUARDED_KINDS:
+            with self.subTest(kind=kind):
+                text = self.ctx(kind)
+                self.assertIn("Bash and Monitor may run only read-only commands", text)
+                self.assertNotIn("Never write files through Bash", text)
+
+    def test_unguarded_orchestrators_keep_old_text(self):
+        for kind in ("verify", "reproducer"):
+            with self.subTest(kind=kind):
+                text = self.ctx(kind)
+                self.assertIn("Never write files through Bash", text)
+                self.assertNotIn("Bash and Monitor may run only", text)
+
+    def test_implementer_names_write_scope(self):
+        self.assertIn("`prompts/` and `implementation-<n>.md`", self.ctx("implementer"))
+        self.assertNotIn("`prompts/` and `implementation-<n>.md`", self.ctx("planner"))
+
+    def test_every_kind_fits_budget(self):
+        from herdragent import policy
+        for kind in policy.ORCHESTRATOR_KINDS:
+            with self.subTest(kind=kind):
+                self.assertLessEqual(len(self.ctx(kind)), context.CONTEXT_BUDGET)
+
+
 if __name__ == "__main__":
     unittest.main()

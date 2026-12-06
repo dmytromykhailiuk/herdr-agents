@@ -370,11 +370,51 @@ def bash_allowed(payload, env):
     return True
 
 
+def guards_bash(env):
+    kind = env.get("HERDR_AGENT_KIND")
+    if not kind:
+        return False
+    from .. import policy
+    return policy.guards_bash(kind) and not core.env_off("HERDR_AGENTS_BASH_GUARD", env=env)
+
+
+def bash_guard_reason(payload, env):
+    kind = env.get("HERDR_AGENT_KIND")
+    prefix = f"Orchestrator Bash guard ({kind}): "
+    if payload is None:
+        return prefix + "unreadable hook payload; the guard fails closed."
+    tool_input = payload.get("tool_input")
+    if payload.get("tool_name") == "Monitor" and isinstance(tool_input, dict) and "command" not in tool_input:
+        return None
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not isinstance(command, str):
+        return prefix + "the payload has no command string; the guard fails closed."
+    from . import bash_guard
+    return bash_guard.check(command, env, kind, payload.get("cwd"))
+
+
 def pre_bash(raw, env):
+    payload = None
+    if guards_bash(env):
+        try:
+            payload = common.parse_payload(raw)
+            reason = bash_guard_reason(payload, env)
+        except Exception as e:
+            core.log(f"pre-bash guard: {e!r}")
+            reason = (f"Orchestrator Bash guard ({env.get('HERDR_AGENT_KIND')}): the guard failed; "
+                      "the command is refused.")
+        if reason:
+            common.emit({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }})
+            return
     if "herdr-agent" not in raw and "HERDR_AGENT" not in raw and VAULT_CLI_SUFFIX not in raw:
         return
-    payload = common.parse_payload(raw)
-    if payload is None or not bash_allowed(payload, env):
+    if payload is None:
+        payload = common.parse_payload(raw)
+    if payload is None or payload.get("tool_name") == "Monitor" or not bash_allowed(payload, env):
         return
     common.emit({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -412,6 +452,12 @@ def write_decision(payload, env):
     if not is_inside(target, root):
         return "deny", (f"Orchestrators may write only inside the artifacts directory {root}; "
                         f"{target} is outside it. Delegate code changes to a writer agent.")
+    from .. import policy
+    kind = env.get("HERDR_AGENT_KIND")
+    rel = os.path.relpath(os.path.realpath(target), root).replace(os.sep, "/")
+    if not policy.write_scope_allows(kind, rel):
+        return "deny", (f"The implementer may write only prompts/ and implementation-<n>.md inside {root}; "
+                        f"{target} is not one of them. Delegate code changes to a writer agent.")
     return "allow", f"orchestrator artifacts directory ({ALLOW_REASON})"
 
 

@@ -1,4 +1,6 @@
 import os
+import posixpath
+import re
 
 from .core import EXIT_USAGE, CliError
 
@@ -14,6 +16,8 @@ ORCHESTRATOR_KINDS = (TRIAGE, RESEARCH, PLANNER, DESIGN, CRITIC, REPRODUCER, IMP
                      TEST_STRATEGY, TEST_REVIEW, REVIEW)
 LEAF_KINDS = (READONLY, WRITER, WORKER, VAULT, VERIFIER)
 ALL_KINDS = ORCHESTRATOR_KINDS + LEAF_KINDS + (LEGACY,)
+BASH_GUARDED_KINDS = tuple(k for k in ORCHESTRATOR_KINDS if k not in (VERIFY, REPRODUCER))
+IMPLEMENTER_REPORT_RE = re.compile(r"implementation-\d+\.md")
 
 ALLOWED = {
     MAIN: (WORKER, READONLY, VAULT, VERIFIER, TRIAGE, RESEARCH, PLANNER, DESIGN, REPRODUCER, IMPLEMENTER, VERIFY,
@@ -138,6 +142,19 @@ def check_spawn(parent, child):
 
 def is_orchestrator(kind):
     return kind in ORCHESTRATOR_KINDS
+
+
+def guards_bash(kind):
+    return kind in BASH_GUARDED_KINDS
+
+
+def write_scope_allows(kind, rel):
+    if kind != IMPLEMENTER:
+        return True
+    rel = str(rel)
+    if rel.startswith("/") or ".." in rel.split("/") or posixpath.normpath(rel) != rel:
+        return False
+    return rel.startswith("prompts/") or bool(IMPLEMENTER_REPORT_RE.fullmatch(rel))
 
 
 def default_interactive(kind):

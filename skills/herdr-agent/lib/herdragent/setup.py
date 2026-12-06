@@ -23,7 +23,7 @@ HOOKS = (
     ("SessionStart", "^(startup|resume|clear|compact)$", "session-start", 10),
     ("SessionEnd", "^(prompt_input_exit|logout)$", "session-end", 5),
     ("PreToolUse", "^(Agent|Task)$", "pre-agent", 5),
-    ("PreToolUse", "^Bash$", "pre-bash", 5),
+    ("PreToolUse", "^(Bash|Monitor)$", "pre-bash", 5),
     ("PreToolUse", "^(Edit|Write|MultiEdit|NotebookEdit)$", "pre-write", 5),
     ("PreToolUse", "^ExitPlanMode$", "pre-exit-plan", 5),
 )

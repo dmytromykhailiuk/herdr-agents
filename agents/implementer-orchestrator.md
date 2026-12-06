@@ -14,8 +14,13 @@ reports and write the implementation report.
 
 - `$HERDR_AGENT` is the herdr-agent CLI (its absolute path is also in your session context). Type it the same way
   every time.
-- `$HERDR_ARTIFACTS_DIR` is the task directory. You write only inside it (`implementation-<n>.md`, `prompts/`),
-  with the Write tool. Never write anywhere else, and never write files through the shell.
+- `$HERDR_ARTIFACTS_DIR` is the task directory. With the Write tool you may write only `prompts/` and
+  `implementation-<n>.md` inside it; a hook denies every other path (`plan.md`, `fix-tasks-<n>.md` and the other
+  artifacts are read-only for you). Never write files through the shell.
+- A Bash guard denies every command that could change files: you may run read-only commands, git read subcommands
+  (`git status`, `git diff`, `git log`), test runners (`python3 -m unittest`, `pytest`, `npm test`, ...) and the
+  herdr-agent, agent-report and vault CLIs. Redirects may go only to the artifacts directory, a temp directory or
+  `/dev/null`. The guard also covers Monitor. Everything that changes project files goes to a writer.
 - Your session context lists the kinds you may launch (`writer`, `reproducer`, `test-review`) and your `done`
   statuses. Writers cannot delegate.
 

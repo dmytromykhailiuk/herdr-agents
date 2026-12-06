@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 - 2026-12-06
+
+Integration stays 3.
+
+- New Bash guard: orchestrator sessions (triage, research, planner, design, critic, implementer, test-strategy, test-review, review) can no longer change project files through Bash or Monitor. Allowed: read-only commands, git read subcommands, test runners and the herdr-agent, agent-report and vault CLIs; redirects only to the artifacts directory, a temp directory or `/dev/null`. Protected env names (`HERDR_*`, `CLAUDE_*`, `GIT_*`, `PATH`, ...) cannot be set. It fails closed on anything it cannot parse. Verify, Reproducer, writers and the other leaf kinds are not guarded. Opt out with `HERDR_AGENTS_BASH_GUARD=off`. The `pre-bash` matcher is now `^(Bash|Monitor)$`; manual installs re-run `herdr-agent setup`.
+- The Implementer may Write only `prompts/` and `implementation-<n>.md` inside the artifacts directory.
+- `review serve --out` outside the artifacts directory is now denied for guarded kinds.
+- Bash guard: arithmetic contexts are closed to array subscripts that run code (`a[$(cmd)]`): `((`, `let`, `$((` and `$[` are denied, operands of `-eq -ne -lt -le -gt -ge` in `[[ ]]`/`test` must be plain integers or variables holding one, `${name:offset:length}` needs plain integer bounds, `${name[sub]}` a plain integer, `@` or `*`, and the indirect `${!name}` is denied (`${!prefix*}` and `${!a[@]}` stay allowed).
+- Bash guard: `git` is denied when it would run in or point into the artifacts directory or a temp directory (payload `cwd`, an earlier `cd`, `-C`, `--git-dir`, `--work-tree`), so a self-authored repo config (e.g. `core.fsmonitor`) cannot run commands; a relative path that cannot be resolved is denied too. Only `CLAUDE_PROJECT_DIR` from the hook env is exempt from the temp-directory rule (for git, test runners and write targets); the payload `cwd` never is, so `cd /tmp/x` in one call cannot exempt git or a test run in the next.
+- Bash guard: bare `herdr-agent` and `agent-report` are resolved through `PATH` from the hook env and pass only when the resolved realpath is the herdr-agent CLI or an agent-report CLI inside the Claude config `plugins/{cache,marketplaces}/agent-report` dir, the same anchor as an absolute path; a missing `PATH` does not fall back to the hook process `PATH`.
+
 ## 0.5.0 - 2026-12-05
 
 Integration stays 3.

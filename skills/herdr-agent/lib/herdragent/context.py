@@ -162,6 +162,21 @@ def child_lines(kind, cli):
     return lines
 
 
+def write_guard_line(kind):
+    from . import policy
+    if not policy.guards_bash(kind):
+        return ("- Write guard: Edit and Write work only inside the artifacts directory; anything else is denied. "
+                "Never write files through Bash. Code changes go to the agents you launch.")
+    scope = ""
+    if kind == policy.IMPLEMENTER:
+        scope = (" As the Implementer you may Write only `prompts/` and `implementation-<n>.md` inside it; "
+                 "other artifacts are read-only for you.")
+    return ("- Write guard: Edit and Write work only inside the artifacts directory; anything else is denied." + scope +
+            " Bash and Monitor may run only read-only commands, git read subcommands, test runners and the "
+            "herdr-agent, agent-report and vault CLIs; redirects may go only to the artifacts directory, a temp "
+            "directory or /dev/null; anything else is denied. Code changes go to the agents you launch.")
+
+
 def kind_context(kind, env=None, cli=None):
     from . import artifacts, policy
     if not policy.is_orchestrator(kind):
@@ -181,8 +196,7 @@ def kind_context(kind, env=None, cli=None):
         "it survives your tab closing." if adir else
         "- Artifacts directory: not set (HERDR_ARTIFACTS_DIR is missing), so every Edit/Write is denied. Tell the "
         "user and never write files anywhere else.",
-        "- Write guard: Edit and Write work only inside the artifacts directory; anything else is denied. Never "
-        "write files through Bash. Code changes go to the agents you launch.",
+        write_guard_line(kind),
         *child_lines(kind, cli),
         f"- A turn ending or a question to the user does not finish you. Finish only with `{cli} done --status "
         f"<{'|'.join(statuses)}> --result-file <absolute path> [--path name=<absolute path>]...`; the parent "

@@ -10,7 +10,7 @@ message comes back through a file, never by scraping the terminal.
 | `orchestrator` skill | Orchestrator mode: the main session delegates all task work and keeps its own context small. Injected into every main session at start; opt out with `CLAUDE_ORCHESTRATOR=off`. |
 | SessionStart hook | Injects the orchestrator rules and the Herdr rules (CLI path, plan-mode commands), exports `$HERDR_AGENT`, records the launch for restore. |
 | SessionEnd hook | Marks a recorded main session as ended when the user quits it (`/exit`, Ctrl-D, logout), so restore does not reopen it. |
-| PreToolUse hooks | Inside Herdr, blocks the built-in Agent tool and names the `herdr-agent` command to run instead (plan-mode Explore/Plan included); auto-allows `herdr-agent` Bash commands. |
+| PreToolUse hooks | Inside Herdr, blocks the built-in Agent tool and names the `herdr-agent` command to run instead (plan-mode Explore/Plan included); auto-allows `herdr-agent` Bash commands; in orchestrator sessions, denies Bash and Monitor commands that could change project files (Bash guard). |
 | Herdr plugin | After a Herdr restart, relaunches agents and main sessions that were started with extra flags or behaviour env (`CLAUDE_CONFIG_DIR`, `CLAUDE_ORCHESTRATOR`, `HERDR_AGENTS_*`, ...), with their original flags and env. |
 
 ## Requirements
@@ -69,7 +69,7 @@ herdr-agent setup [--scope user|project] [--only hook,perms,bin,herdr] [--dry-ru
 
 | Part | What it installs |
 |---|---|
-| `hook` | SessionStart, SessionEnd and PreToolUse (`Agent\|Task`, `Bash`) hooks in `settings.json`. Skipped when the CLI runs from an installed plugin (the plugin provides them); `--force` installs them anyway. |
+| `hook` | SessionStart, SessionEnd and PreToolUse (`Agent\|Task`, `Bash\|Monitor`) hooks in `settings.json`. Skipped when the CLI runs from an installed plugin (the plugin provides them); `--force` installs them anyway. |
 | `perms` | `Bash(<cli> run\|spawn\|wait\|send\|status\|result\|list\|screen\|review *)` allow rules for the CLI path (and its realpath, and the bin link). |
 | `bin` | Symlink `~/.local/bin/herdr-agent` → the CLI. Not part of the default parts. |
 | `herdr` | Copies `herdr-plugin/` to `~/.local/share/herdr-agents/herdr-plugin`, links it with `herdr plugin link`, writes the CLI pointer (`cli.json` in the state dir) and sets `resume_agents_on_restore = true` in Herdr's `config.toml` when it is not set. |
@@ -224,7 +224,7 @@ change crosses modules and ends with `proposed` or `not_needed`. Test Review (`t
 when tests were written) statically checks that the tests verify the required behaviour and ends with `passed` or `issues_found`. An allow-list decides who may launch whom (`run`/`spawn`
 `--kind`, leaf kinds `readonly`, `writer`, `worker`, `vault`, `verifier`). Orchestrators run interactively (`--interactive`), end
 with `herdr-agent done --status <s> --result-file <f>`, keep their files in `.agent-session/<session>/<task>/`
-(`--task SLUG`, `herdr-agent artifacts`) and may write only there: the write guard does not cover writes through Bash. Focus follows
+(`--task SLUG`, `herdr-agent artifacts`) and may write only there: the write guard covers the file tools, and the Bash guard (Bash and Monitor) allows orchestrators only read-only commands, test runners and the herdr-agent, agent-report and vault CLIs, with redirects limited to the artifacts directory, a temp directory or `/dev/null`. The Implementer may write only `prompts/` and `implementation-<n>.md` there. Focus follows
 the active agent (`--focus auto|always|never`); `gc --orphans` and `gc --artifacts` clean up. Needs `version --json` integration 3;
 agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind`. A role launched without `--kind` keeps its 0.1.2 tools; only
 `--kind worker` disables editing, and `HERDR_AGENTS_POLICY=legacy` lifts that too. `herdr-agent done` also leaves a durable
@@ -342,6 +342,7 @@ for a lost `send` prompt); the tab is kept.
 | `HERDR_AGENTS_REDIRECT` | on | `off` stops denying the Agent tool inside Herdr. |
 | `HERDR_AGENTS_PASSTHROUGH` | `claude-code-guide,statusline-setup` | Comma-separated Agent `subagent_type`s that are not redirected. |
 | `HERDR_AGENTS_AUTO_ALLOW` | on | `off` stops the pre-bash hook from auto-allowing `herdr-agent` commands. |
+| `HERDR_AGENTS_BASH_GUARD` | on | `off` disables the orchestrator Bash guard. |
 | `HERDR_AGENTS_POLICY` | enforced | `legacy` gives `--kind worker` agents their edit tools back. |
 | `HERDR_AGENTS_RECORD` | on | `off` stops recording main sessions for restore. |
 | `HERDR_AGENTS_RESTORE` | on | `off` disables the restore startup hook. |
