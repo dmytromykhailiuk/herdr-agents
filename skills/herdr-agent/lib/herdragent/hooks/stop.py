@@ -2,7 +2,6 @@ import json
 import os
 import sys
 import time
-from collections import deque
 from datetime import datetime, timezone
 
 from ..core import atomic_write
@@ -44,14 +43,29 @@ def _parse_ts(value):
     return dt
 
 
+TAIL_BYTES = 1024 * 1024
+
+
+def _tail_lines(path, tail):
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(max(0, size - TAIL_BYTES))
+        data = f.read()
+    lines = data.split(b"\n")
+    if size > TAIL_BYTES:
+        lines = lines[1:]
+    return [ln.decode("utf-8", errors="replace") for ln in lines[-tail:] if ln.strip()]
+
+
 def pending_messages(transcript_path, tail=400):
     if not transcript_path:
         return False
     try:
-        with open(transcript_path, encoding="utf-8", errors="replace") as f:
-            lines = list(deque(f, maxlen=tail))
+        lines = _tail_lines(transcript_path, tail)
         queue_op = None
         assistant_ts = None
+        user_after_queue = False
         for line in reversed(lines):
             try:
                 entry = json.loads(line)
@@ -62,6 +76,8 @@ def pending_messages(transcript_path, tail=400):
             kind = entry.get("type")
             if kind == "queue-operation" and queue_op is None:
                 queue_op = entry
+            elif kind == "user" and queue_op is None:
+                user_after_queue = True
             elif kind == "assistant" and assistant_ts is None:
                 assistant_ts = _parse_ts(entry.get("timestamp"))
             if queue_op is not None and assistant_ts is not None:
@@ -73,7 +89,9 @@ def pending_messages(transcript_path, tail=400):
             return True
         if operation != "dequeue":
             return False
-        # A dequeue after the last assistant entry means the dequeued notification has not been answered yet.
+        # A dequeue after the last assistant entry is pending unless a user entry follows it: that entry is the dequeued message already delivered into the ending turn.
+        if user_after_queue:
+            return False
         dequeued_at = _parse_ts(queue_op.get("timestamp"))
         if assistant_ts is None or dequeued_at is None:
             return assistant_ts is None and dequeued_at is not None

@@ -1,0 +1,5 @@
+{"type":"assistant","timestamp":"2026-12-09T15:21:46.960Z","message":{"role":"assistant","content":[{"type":"text","text":"A done"}]}}
+{"type":"system","subtype":"stop_hook_summary","timestamp":"2026-12-09T15:21:47.060Z"}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-09T15:21:51.426Z","content":"<task-notification>\nB done\n</task-notification>"}
+{"type":"queue-operation","operation":"dequeue","timestamp":"2026-12-09T15:21:51.434Z"}
+{"type":"user","timestamp":"2026-12-09T15:21:51.441Z","message":{"role":"user","content":"<task-notification>\nB done\n</task-notification>"}}

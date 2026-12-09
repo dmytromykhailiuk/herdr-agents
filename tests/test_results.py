@@ -108,6 +108,7 @@ class PendingMessagesTest(IsolatedTestCase):
             "queue-drained.jsonl": False,
             "queue-removed.jsonl": False,
             "normal.jsonl": False,
+            "dequeue-delivered-before-reply.jsonl": False,
         }
         for name, expected in cases.items():
             with self.subTest(name):
@@ -135,6 +136,52 @@ class PendingMessagesTest(IsolatedTestCase):
         long.write_text((FIXTURES / "queued-enqueue.jsonl").read_text(encoding="utf-8") + filler)
         self.assertIs(stop_hook.pending_messages(str(long), tail=5), False)
         self.assertIs(stop_hook.pending_messages(str(long), tail=50), True)
+
+    def test_large_transcript_still_sees_enqueue(self):
+        big = self.root / "big.jsonl"
+        filler = '{"type":"progress","pad":"' + "x" * 900 + '"}\n'
+        enqueue = '{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-09T13:41:19.039Z"}\n'
+        big.write_text(filler * 1300 + enqueue)
+        self.assertGreater(big.stat().st_size, 1024 * 1024)
+        self.assertIs(stop_hook.pending_messages(str(big)), True)
+
+    def test_cut_landing_mid_line_does_not_crash(self):
+        big = self.root / "mid.jsonl"
+        prefix = '{"type":"progress","pad":"'
+        filler = prefix + "é" * 400 + '"}\n'
+        enqueue = '{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-09T13:41:19.039Z"}\n'
+        line_len = len(filler.encode("utf-8"))
+        count = next(
+            n for n in range(1400, 2400)
+            if (n * line_len + len(enqueue) - stop_hook.TAIL_BYTES) % line_len > len(prefix)
+            and (n * line_len + len(enqueue) - stop_hook.TAIL_BYTES - len(prefix)) % 2 == 1
+        )
+        big.write_bytes((filler * count + enqueue).encode("utf-8"))
+        cut = big.stat().st_size - stop_hook.TAIL_BYTES
+        self.assertGreater(cut, 0)
+        self.assertNotEqual(cut % line_len, 0)
+        self.assertEqual((cut - len(prefix)) % 2, 1)
+        self.assertIs(stop_hook.pending_messages(str(big)), True)
+
+    def test_user_entry_before_pending_dequeue_keeps_it_pending(self):
+        path = self.root / "user-before-dequeue.jsonl"
+        lines = [
+            '{"type":"user","timestamp":"2026-12-09T13:41:10.000Z"}',
+            '{"type":"assistant","timestamp":"2026-12-09T13:41:19.709Z","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}',
+            '{"type":"user","timestamp":"2026-12-09T13:41:19.800Z"}',
+            '{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-09T13:41:19.825Z"}',
+            '{"type":"queue-operation","operation":"dequeue","timestamp":"2026-12-09T13:41:19.842Z"}',
+        ]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.assertIs(stop_hook.pending_messages(str(path)), True)
+
+    def test_enqueue_beyond_tail_bytes_is_not_seen(self):
+        path = self.root / "beyond-bound.jsonl"
+        enqueue = '{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-09T13:41:19.039Z"}\n'
+        filler = '{"type":"progress","pad":"' + "x" * 600_000 + '"}\n'
+        path.write_text(enqueue + filler * 2, encoding="utf-8")
+        self.assertGreater(path.stat().st_size - stop_hook.TAIL_BYTES, len(enqueue.encode()))
+        self.assertIs(stop_hook.pending_messages(str(path), tail=400), False)
 
 
 class TranscriptTest(IsolatedTestCase):

@@ -210,9 +210,9 @@ Port of `stop_hook.py` unchanged in behaviour (atomic result.md then result.json
 `hook-errors.log`). Uses `dict(a, **b)` style compatible with 3.10.
 
 It also writes `pending_messages: bool` into `result.json` and `turns.jsonl`: `true` when the payload carries a non-empty
-`pending_notifications`, or when the newest `queue-operation` in the last 400 transcript lines is an `enqueue`, or a `dequeue`
-not older than the newest assistant entry (a background-task notification is queued or was just dequeued and not yet answered).
-Any error gives `false`.
+`pending_notifications`, or when the newest `queue-operation` in the transcript tail (last 1 MiB, then the last 400 lines) is an
+`enqueue`, or a `dequeue` not older than the newest assistant entry with no `user` entry after it (a `user` entry after the
+dequeue is the dequeued notification already delivered into the turn that is ending, so nothing is pending). Any error gives `false`.
 
 `do_wait` therefore does not treat such a result as final. A result with `pending_messages` waits for the next turn; if the
 transcript shows no `user`/`assistant`/`dequeue` entry newer than the result for 30 s, the result is accepted and the 5 s settle is
