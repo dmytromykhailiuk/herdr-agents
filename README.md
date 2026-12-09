@@ -324,6 +324,10 @@ Herdr web UI too. The token is in `<out>.server.json` (`tailscale_path`).
   (BSD-3, `skills/herdr-agent/lib/herdragent/review/assets/vendor/`). Adding `?fixture=1` to the page URL opens a demo review with
   made-up data and no server writes (kept in the browser's `localStorage`).
 
+#### Queued task notifications
+
+A background task can finish just before a turn ends, leaving its notification queued; Claude Code then starts a new turn right after the Stop hook. The Stop hook records `pending_messages` in `result.json` and `turns.jsonl`, and `wait` keeps waiting for the next turn instead of closing the agent. After background tasks or queued notifications a result must also survive a settle window (`HERDR_AGENT_RESULT_SETTLE_S`, default 5 s) without a newer result or a new turn in the transcript. If the transcript stays silent for 30 s after a `pending_messages` result, that result is accepted. Agents without background tasks return at once.
+
 #### Lost prompt fix
 
 A new agent tab could stay empty (the prompt never reached Claude's input box) and the parent waited forever. Now `run`, `spawn`,
@@ -364,6 +368,7 @@ The state directory is `${AGENT_WORKTREE_STATE_DIR:-${XDG_STATE_HOME:-~/.local/s
 | `HERDR_AGENT_PROMPT_RE` | unset | Extra regex (`re.search` on the stripped last line) that marks a line as a shell prompt, for themes the built-in detection misses (it already knows `➜`, `❯`, `λ`, oh-my-zsh robbyrussell and lines ending in a prompt character). Used when waiting for a new tab's shell before starting an agent and when restoring panes. An invalid regex is logged once and ignored. |
 | `HERDR_AGENT_SUBMIT_DELAYS` | `2,3,5,8,12` | Seconds between checks that a typed prompt was submitted. |
 | `HERDR_AGENT_RESEND_ATTEMPTS` | `2` | How many times a lost prompt (idle agent, empty input box, no user entry in the transcript) is re-sent; `0` turns re-sending off. |
+| `HERDR_AGENT_RESULT_SETTLE_S` | `5` | Settle window in seconds before a result is accepted after background tasks or queued task notifications; non-numeric, `nan` and `inf` values are ignored, negatives count as `0`. |
 | `HERDR_REVIEW_EXPOSE` | `auto` | Default of `review serve --expose`: `auto`, `tailscale-serve`, `tailnet-ip`, `off`. |
 | `HERDR_REVIEW_IDLE_TIMEOUT` | `86400` | Default of `review serve --idle-timeout` (seconds without requests). |
 | `HERDR_REVIEW_TAILSCALE` | auto-detect | Tailscale binary for the review page; empty = do not look for Tailscale. |

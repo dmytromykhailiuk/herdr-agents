@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import sys
 import tempfile
@@ -49,6 +50,15 @@ def env_int(name, default, env=None):
         return int(value) if value is not None and value.strip() != "" else default
     except ValueError:
         return default
+
+
+def env_float(name, default, env=None):
+    value = (env if env is not None else os.environ).get(name)
+    try:
+        result = float(value) if value is not None and value.strip() != "" else default
+    except ValueError:
+        return default
+    return result if math.isfinite(result) else default
 
 
 def home():

@@ -11,6 +11,7 @@ from _base import LIB, IsolatedTestCase
 sys.path.insert(0, str(LIB))
 
 from herdragent import results  # noqa: E402
+from herdragent.hooks import stop as stop_hook  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "transcripts"
 
@@ -38,12 +39,32 @@ class StopHookTest(IsolatedTestCase):
         self.assertEqual(rec["session_id"], "sid-1")
         self.assertEqual(rec["transcript_path"], "/nope.jsonl")
         self.assertEqual(rec["background_tasks"], [])
+        self.assertIs(rec["pending_messages"], False)
         self.assertIsInstance(rec["written_at_ns"], int)
         turns = [json.loads(x) for x in (self.agent_dir / "turns.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(turns), 1)
         self.assertEqual(turns[0]["chars"], len("the answer"))
         self.assertNotIn("message", turns[0])
+        self.assertIs(turns[0]["pending_messages"], False)
         self.assertEqual([p.name for p in self.agent_dir.iterdir() if p.name.startswith(".")], [])
+
+    def test_pending_notifications_payload_sets_flag(self):
+        payload = {"last_assistant_message": "x", "pending_notifications": [{"id": "b1"}]}
+        self.run_hook("stop", payload, env=self.hook_env)
+        rec = json.loads((self.agent_dir / "result.json").read_text(encoding="utf-8"))
+        self.assertIs(rec["pending_messages"], True)
+        self.run_hook("stop", {"last_assistant_message": "x", "pending_notifications": []}, env=self.hook_env)
+        rec = json.loads((self.agent_dir / "result.json").read_text(encoding="utf-8"))
+        self.assertIs(rec["pending_messages"], False)
+
+    def test_queued_transcript_sets_flag_in_result_and_turns(self):
+        transcript = self.root / "q.jsonl"
+        shutil.copy(FIXTURES / "queued-enqueue.jsonl", transcript)
+        self.run_hook("stop", {"last_assistant_message": "x", "transcript_path": str(transcript)}, env=self.hook_env)
+        rec = json.loads((self.agent_dir / "result.json").read_text(encoding="utf-8"))
+        self.assertIs(rec["pending_messages"], True)
+        turns = [json.loads(x) for x in (self.agent_dir / "turns.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertIs(turns[-1]["pending_messages"], True)
 
     def test_appends_turns(self):
         for text in ("one", "two"):
@@ -77,6 +98,43 @@ class StopHookTest(IsolatedTestCase):
         r = self.run_hook("stop", {"last_assistant_message": "x"}, env=self.hook_env)
         self.assertEqual(r.returncode, 0)
         self.assertTrue((self.agent_dir / "hook-errors.log").read_text(encoding="utf-8").strip())
+
+
+class PendingMessagesTest(IsolatedTestCase):
+    def test_fixtures(self):
+        cases = {
+            "queued-enqueue.jsonl": True,
+            "queued-dequeue-after-reply.jsonl": True,
+            "queue-drained.jsonl": False,
+            "queue-removed.jsonl": False,
+            "normal.jsonl": False,
+        }
+        for name, expected in cases.items():
+            with self.subTest(name):
+                self.assertIs(stop_hook.pending_messages(str(FIXTURES / name)), expected)
+
+    def test_missing_empty_and_garbage(self):
+        self.assertIs(stop_hook.pending_messages(str(self.root / "missing.jsonl")), False)
+        self.assertIs(stop_hook.pending_messages(None), False)
+        self.assertIs(stop_hook.pending_messages(""), False)
+        empty = self.root / "empty.jsonl"
+        empty.write_text("")
+        self.assertIs(stop_hook.pending_messages(str(empty)), False)
+        garbage = self.root / "garbage.jsonl"
+        garbage.write_text("not json\n[1]\n{broken\n")
+        self.assertIs(stop_hook.pending_messages(str(garbage)), False)
+
+    def test_garbage_lines_are_skipped(self):
+        mixed = self.root / "mixed.jsonl"
+        mixed.write_text("junk\n" + (FIXTURES / "queued-enqueue.jsonl").read_text(encoding="utf-8") + "{oops\n")
+        self.assertIs(stop_hook.pending_messages(str(mixed)), True)
+
+    def test_tail_limits_lines(self):
+        long = self.root / "long.jsonl"
+        filler = '{"type":"user","timestamp":"2026-12-09T13:41:00.000Z"}\n' * 10
+        long.write_text((FIXTURES / "queued-enqueue.jsonl").read_text(encoding="utf-8") + filler)
+        self.assertIs(stop_hook.pending_messages(str(long), tail=5), False)
+        self.assertIs(stop_hook.pending_messages(str(long), tail=50), True)
 
 
 class TranscriptTest(IsolatedTestCase):

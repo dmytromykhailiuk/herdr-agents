@@ -1,14 +1,104 @@
+import datetime as dt
+import json
 import os
 import shutil
 import time
 
-from .core import EXIT_ERR, log
+from .core import EXIT_ERR, env_float, log
 from .herdr import (HerdrError, agent_info, focus_tab, herdr, notify, pane_exists, pane_tab, screen, tab_focused,
                     tab_info)
 from .results import (API_ERROR_PREFIX, CONTINUE_PROMPT, STATUS_EXIT, agent_dir, api_error_check,
                       api_error_hint, cli_ref, emit, fresh_done, iter_metas, read_result, save_meta,
                       transcript_fallback, transcript_last)
 from .spawn import launches_call, send_prompt
+
+
+RESULT_SETTLE_S = 5.0
+SETTLE_POLL_S = 0.25
+PENDING_GRACE_S = 30.0
+TRANSCRIPT_TAIL_LINES = 400
+TRANSCRIPT_TAIL_BYTES = 1 << 20
+EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+
+
+def iso_ns(ts):
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        d = dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=dt.timezone.utc)
+    return (d - EPOCH) // dt.timedelta(microseconds=1) * 1000
+
+
+def transcript_tail(path):
+    """Parsed entries of the last lines of a session transcript; [] when it cannot be read."""
+    if not path:
+        return []
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - TRANSCRIPT_TAIL_BYTES))
+            data = f.read()
+    except OSError:
+        return []
+    lines = data.split(b"\n")
+    if size > TRANSCRIPT_TAIL_BYTES:
+        lines = lines[1:]
+    entries = []
+    for line in lines[-TRANSCRIPT_TAIL_LINES:]:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            entries.append(e)
+    return entries
+
+
+def turn_activity_after(path, after_ns):
+    """True when the transcript shows a turn going on after after_ns: a user or assistant
+    entry, or a dequeued message, with a later timestamp."""
+    for e in transcript_tail(path):
+        kind = e.get("type")
+        if kind in ("user", "assistant") or (kind == "queue-operation" and e.get("operation") == "dequeue"):
+            ts = iso_ns(e.get("timestamp"))
+            if ts is not None and ts > after_ns:
+                return True
+    return False
+
+
+def queue_activity_since(path, since_ns):
+    for e in transcript_tail(path):
+        if e.get("type") == "queue-operation":
+            ts = iso_ns(e.get("timestamp"))
+            if ts is not None and ts > since_ns:
+                return True
+    return False
+
+
+def result_settle_s():
+    return max(0.0, env_float("HERDR_AGENT_RESULT_SETTLE_S", RESULT_SETTLE_S))
+
+
+def settled(meta, r, window, poll=SETTLE_POLL_S):
+    """True when no newer result.json and no new turn in the transcript appear within
+    `window` seconds; False as soon as either does."""
+    written = r.get("written_at_ns", 0)
+    path = r.get("transcript_path")
+    end = time.monotonic() + window
+    while True:
+        newer = read_result(meta)
+        if newer and newer.get("written_at_ns", 0) > written:
+            return False
+        if turn_activity_after(path, written):
+            return False
+        if time.monotonic() >= end:
+            return True
+        time.sleep(poll)
 
 
 def do_wait(meta, timeout, poll=1.0):
@@ -19,14 +109,38 @@ def do_wait(meta, timeout, poll=1.0):
     idle_since = None
     bg_noted = False
     blocked_since = None
+    rejected_ns = 0
+    risky = False
+    pending_ns, pending_at = None, None
+    agent_gone = False
     while True:
         r = read_result(meta)
-        if r and r.get("written_at_ns", 0) > since:
+        if r and r.get("written_at_ns", 0) > max(since, rejected_ns):
+            written = r.get("written_at_ns", 0)
+            path = r.get("transcript_path")
+            final, quiet = True, False
             if r.get("background_tasks"):
+                final = False
                 if not bg_noted:
                     log(f"{meta['id']}: turn ended with background tasks still running; waiting for them")
                     bg_noted = True
-            else:
+            elif r.get("pending_messages") and not agent_gone:
+                if pending_ns != written:
+                    log(f"{meta['id']}: turn ended with queued task notifications; waiting for the next turn")
+                    pending_ns, pending_at, risky = written, time.monotonic(), True
+                if time.monotonic() - pending_at < PENDING_GRACE_S or turn_activity_after(path, written):
+                    final = False
+                else:
+                    log(f"{meta['id']}: no new turn {PENDING_GRACE_S:g}s after the queued task notifications; "
+                        f"taking the last result")
+                    quiet = True
+            if final:
+                if (not agent_gone and not quiet and (bg_noted or risky or queue_activity_since(path, since))
+                        and not settled(meta, r, result_settle_s())):
+                    log(f"{meta['id']}: a new turn started after the result; waiting for it")
+                    rejected_ns, seen_working, idle_since = written, True, None
+                    bg_noted, risky = False, True
+                    continue
                 text = r.get("message") or ""
                 if not text.strip():
                     text = transcript_fallback(meta, since)
@@ -39,7 +153,8 @@ def do_wait(meta, timeout, poll=1.0):
         info = agent_info(meta["id"])
         if info is None:
             r = read_result(meta)
-            if r and r.get("written_at_ns", 0) > since:
+            if r and r.get("written_at_ns", 0) > max(since, rejected_ns) and not agent_gone:
+                agent_gone = True
                 continue
             meta["status"] = "dead"
             save_meta(meta)

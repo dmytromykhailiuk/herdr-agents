@@ -209,6 +209,19 @@ Budget: < 100 ms (lazy imports; measured in a test).
 Port of `stop_hook.py` unchanged in behaviour (atomic result.md then result.json, turns.jsonl, never fails the turn,
 `hook-errors.log`). Uses `dict(a, **b)` style compatible with 3.10.
 
+It also writes `pending_messages: bool` into `result.json` and `turns.jsonl`: `true` when the payload carries a non-empty
+`pending_notifications`, or when the newest `queue-operation` in the last 400 transcript lines is an `enqueue`, or a `dequeue`
+not older than the newest assistant entry (a background-task notification is queued or was just dequeued and not yet answered).
+Any error gives `false`.
+
+`do_wait` therefore does not treat such a result as final. A result with `pending_messages` waits for the next turn; if the
+transcript shows no `user`/`assistant`/`dequeue` entry newer than the result for 30 s, the result is accepted and the 5 s settle is
+skipped. A result that follows background tasks, a `pending_messages` result or one with queue operations in this wait goes
+through a settle window (`HERDR_AGENT_RESULT_SETTLE_S`, default 5 s): a newer `result.json` or a new turn in the transcript in
+that window rejects the result (and resets the "background tasks noted" state, so the idle fallback still works if the new
+turn is interrupted). Plain agents without background tasks or queue operations return at once. If the agent is gone, a fresh
+result is re-read once and then accepted. `wait_interactive` is unchanged.
+
 ### setup.py — `herdr-agent setup|doctor`
 `setup [--scope user|project] [--only hook,perms,bin,herdr] [--uninstall] [--dry-run] [--force]`, default parts
 `hook,perms,herdr` (`bin` opt-in), user scope = `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`, project scope =

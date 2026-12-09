@@ -318,7 +318,7 @@ hooks, permission rules and the Herdr restore plugin (`--only hook,perms,bin,her
 
 - Id collisions between concurrent spawns (atomic `mkdir` plus a live-name check).
 - Stale `blocked` state just after a dialog is answered (2 s debounce, and `keys` waits for the state to clear).
-- A turn that ends with background tasks still running (keeps waiting for the final turn).
+- A turn that ends with background tasks still running or with queued task notifications (keeps waiting for the final turn).
 - A Stop hook that never fires (falls back to the session transcript, under `CLAUDE_CONFIG_DIR` when set).
 - A turn that ends on a Claude Code API error: not reported as done; one automatic `continue`, otherwise exit 7.
 - A pane moved to another tab (follows it by agent name). A tab the user split (closes only the agent's pane).

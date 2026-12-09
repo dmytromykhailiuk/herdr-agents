@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.3 - 2026-12-09
+
+Integration stays 3.
+
+- `wait` no longer closes a non-interactive worker while a background-task notification is still queued: the Stop hook writes `pending_messages` into `result.json` and `turns.jsonl`, and the wait loop waits for the next turn instead of returning the intermediate result.
+- Settle window of 5 s before a result is accepted, only after background tasks, queued notifications or queue operations in the wait; a newer result or a new turn in the transcript rejects the result. Agents without background tasks return at once.
+- Safety net: a `pending_messages` result is accepted when the transcript shows no new turn for 30 s (then without the settle window); if the agent is gone, a fresh result is re-read once and accepted.
+- New env `HERDR_AGENT_RESULT_SETTLE_S` (default `5`); non-numeric, `nan` and `inf` values are ignored, negatives count as `0`.
+
 ## 0.5.2 - 2026-12-06
 
 Integration stays 3.
