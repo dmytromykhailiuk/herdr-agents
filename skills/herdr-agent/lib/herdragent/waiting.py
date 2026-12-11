@@ -10,7 +10,8 @@ from .herdr import (HerdrError, agent_info, focus_tab, herdr, notify, pane_exist
 from .results import (API_ERROR_PREFIX, CONTINUE_PROMPT, STATUS_EXIT, agent_dir, api_error_check,
                       api_error_hint, cli_ref, emit, fresh_done, iter_metas, read_result, save_meta,
                       transcript_fallback, transcript_last)
-from .spawn import launches_call, send_prompt
+from .spawn import (ensure_submitted, input_empty, last_prompt, launches_call, ready_for_input, send_prompt,
+                    turn_started)
 
 
 RESULT_SETTLE_S = 5.0
@@ -246,6 +247,7 @@ def wait_turn(meta, timeout):
 
 
 WAIT_SETTLE_S = 2.0
+PROMPT_WATCHDOG_S = 60.0
 
 
 def is_interactive(meta):
@@ -265,6 +267,43 @@ def notify_waiting(meta, key):
         return False
     what = "a dialog needs an answer" if key == "blocked" else "an answer is needed"
     return notify(f"{meta['id']} is waiting for you", f"{meta.get('kind') or 'agent'}: {what}")
+
+
+def prompt_watchdog_s():
+    return max(0.0, env_float("HERDR_AGENT_PROMPT_WATCHDOG_S", PROMPT_WATCHDOG_S))
+
+
+def prompt_watchdog(meta, state):
+    """Re-send the last prompt once when, PROMPT_WATCHDOG_S after it, the agent is ready for input
+    with an empty input box and no sign of a turn; notify the user when the re-send does not start
+    one either. True once the current prompt needs no more watching."""
+    sent_ns = meta.get("last_prompt_at_ns") or 0
+    if not sent_ns or meta.get("watchdog_resent_at_ns", 0) >= sent_ns:
+        return True
+    if time.time_ns() - sent_ns < prompt_watchdog_s() * 1e9:
+        return False
+    if not ready_for_input(state, exhausted=True):
+        return False
+    if turn_started(meta, sent_ns):
+        return True
+    if not input_empty(meta):
+        return False
+    text = last_prompt(meta)
+    if not text:
+        return True
+    log(f"{meta['id']}: prompt was lost after start, re-sending")
+    now = time.time_ns()
+    meta["last_prompt_at_ns"] = meta["watchdog_resent_at_ns"] = now
+    save_meta(meta)
+    try:
+        herdr("agent", "prompt", meta["id"], text, timeout=60)
+        ensure_submitted(meta, text, attempts=0)
+    except HerdrError as e:
+        log(f"{meta['id']}: re-send failed: {e}")
+    if not turn_started(meta, now):
+        log(f"{meta['id']}: the re-sent prompt did not start a turn either; notifying the user")
+        notify_waiting(meta, "idle")
+    return True
 
 
 def record_plan_approval(meta, doc):
@@ -320,6 +359,7 @@ def wait_interactive(meta, timeout, poll=1.0):
     since = meta.get("last_prompt_at_ns", 0)
     key, key_since, handled = None, None, False
     continued = False
+    watched_ns = None
     while True:
         doc = fresh_done(meta, since)
         if doc:
@@ -339,6 +379,9 @@ def wait_interactive(meta, timeout, poll=1.0):
         if info.get("pane_id") and info["pane_id"] != meta.get("pane_id"):
             meta.update(pane_id=info["pane_id"], tab_id=info.get("tab_id"))
             save_meta(meta)
+
+        if meta.get("last_prompt_at_ns") != watched_ns and prompt_watchdog(meta, info.get("agent_status")):
+            watched_ns = meta.get("last_prompt_at_ns")
 
         now = time.monotonic()
         new_key = waiting_key(info.get("agent_status"))

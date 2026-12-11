@@ -30,6 +30,10 @@ DEFAULTS = {
     "shell_ready_after": 0,
     "auto_result": True,
     "prompt_stuck": 0,
+    "lose_prompts": 0,
+    "status_after_start": None,
+    "status_after_lost_prompt": None,
+    "transcript_on_lost_prompt": [],
     "screen_rows": 0,
     "api_error_first_turn": False,
     "tab_create_error": None,
@@ -41,6 +45,28 @@ DEFAULTS = {
     "integration_status": "claude: current (v10) (~/.claude/hooks/herdr-agent-state.sh)\n",
     "sessions": [{"default": True, "name": "default", "running": True}],
 }
+
+
+def set_status_seq(pane, steps):
+    """Drive agent_status by time: steps are [status, seconds] pairs, the last one sticks."""
+    if steps:
+        pane["status_seq"] = {"t0": time.time(), "steps": steps}
+        advance_status(pane)
+
+
+def advance_status(pane):
+    seq = pane.get("status_seq")
+    if not seq:
+        return
+    elapsed, end = time.time() - seq["t0"], 0.0
+    for status, seconds in seq["steps"]:
+        pane["agent_status"] = status
+        if seconds is None:
+            break
+        end += seconds
+        if elapsed < end:
+            return
+    pane.pop("status_seq", None)
 
 
 def enc(n):
@@ -454,6 +480,7 @@ def cmd_agent_start(state, args):
         raise Fail("agent_not_ready", f"agent {name} did not become ready: blocked on a dialog")
     pane["agent_status"] = "idle"
     pane["revision"] += 1
+    set_status_seq(pane, state["status_after_start"])
     return {"agent": public_agent(pane, state), "type": "agent_started"}
 
 
@@ -463,6 +490,14 @@ def cmd_agent_prompt(state, args):
     if pane["agent_status"] == "blocked":
         raise Fail("agent_blocked", f"agent {pos[0]} is blocked")
     text = pos[1] if len(pos) > 1 else ""
+    if state["lose_prompts"]:
+        state["lose_prompts"] -= 1
+        pane.setdefault("lost_prompts", []).append(text)
+        pane["revision"] += 1
+        for entry in state["transcript_on_lost_prompt"]:
+            append_transcript(pane, dict(entry, timestamp=iso_now()))
+        set_status_seq(pane, state["status_after_lost_prompt"])
+        return {"type": "ok"}
     if state["prompt_stuck"]:
         pane["pending_prompt"] = text
         pane["stuck_left"] = int(state["prompt_stuck"])
@@ -474,6 +509,7 @@ def cmd_agent_prompt(state, args):
 
 
 def submit_prompt(state, pane, text):
+    pane.pop("status_seq", None)
     pane["prompts"] = pane.get("prompts", 0) + 1
     pane["last_prompt"] = text
     pane["revision"] += 1
@@ -555,6 +591,8 @@ def main():
     if lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
     state = load()
+    for pane in state["panes"].values():
+        advance_status(pane)
     key = tuple(argv[:2])
     sock = foreign_socket(state) if key != ("session", "list") else None
     state["calls"].append({"argv": argv, "mutating": key in MUTATING, "ts": time.time(),

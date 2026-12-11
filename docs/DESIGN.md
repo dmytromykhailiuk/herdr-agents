@@ -352,6 +352,7 @@ Per-agent `settings.json` (written by spawn, unchanged shape):
 | `HERDR_AGENT_BIN_DIR` | `~/.local/bin` | setup `bin` part |
 | `HERDR_CONFIG_PATH` | `~/.config/herdr/config.toml` | Herdr's own override, honoured |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | profile; carried to agent tabs and records |
+| `HERDR_AGENT_PROMPT_WATCHDOG_S` | 60 | seconds after a prompt before an interactive `wait` re-sends it once (section 17) |
 
 Env vars from Claude's `settings.json` `env` block reach hooks and the CLI; the Herdr startup hook sees the Herdr server env
 (document: set restore vars in the shell that starts Herdr).
@@ -1013,3 +1014,70 @@ the hook env, for tests) or `<config>/plugins/cache/agent-worktree/agent-worktre
 for `$HOME/.claude` or `CLAUDE_CONFIG_DIR`; a name suffix elsewhere does not count. Only `status` (`--json --session`), `map`
 (`--json --session --path`) and `list` (`--json --all`) pass; every other subcommand or flag (`ensure`, `start`, `finish`, ...) is
 denied.
+
+## 17. agent-worktree auto modes and prompt delivery (0.6.0)
+
+**Goal.** An agent-worktree task started in `auto` or `full-auto` mode runs with as few questions to the user as possible;
+in `full-auto` the Planner approves its own plan. agent-worktree owns the mode (`autonomy` in its state file, the PreToolUse stop
+list and the PermissionRequest hook, see its README, section "Autonomy modes"); herdr-agents only reads the mode and adapts the
+orchestrators. Integration stays 3.
+
+**Reading the mode** (`worktree.task_autonomy(root_sid, env=None)`). Through `load_state`: a missing, corrupt, non-`active` state,
+an invalid sid or an unknown value is `interactive`; a lazy task with `repos: []` is a valid active task. The root is
+`HERDR_ROOT_SESSION_ID`, then the hook payload's `session_id`, then `CLAUDE_CODE_SESSION_ID` (`autonomy.root_session`).
+
+**`autonomy.py`.** `may_ask(kind, mode)` is the table of who may call AskUserQuestion:
+
+| mode | may ask |
+|---|---|
+| `interactive` | everyone |
+| `auto` | triage, research, reproducer, planner, design, verify, review, main |
+| `full-auto` | triage, research, reproducer, planner, review, main |
+
+`kind_rules(kind, mode)` returns the English rules of one kind, first line `Task autonomy (<mode>)`, or `""` for `interactive`:
+triage, research and reproducer ask only about an unclear task (reproducer: `cannot_reproduce` after the attempt limit); the planner
+decides Design and Test Strategy itself and in `full-auto` runs the Critic (unless docs/config only), fixes every blocking remark and
+finishes `approved` with `Approved by: planner (full-auto)` as the first line of `## Context`; design approves its own mockups in
+`full-auto`; verify runs `vloop begin` without `--max-failed` (cap 5), fixes blocking plus cheap in-scope minor findings, takes the
+browser QA consent from vloop, and at the cap asks (`auto`) or accepts the change as UNVERIFIED (`full-auto`); the implementer
+never asks (3 test-review rounds → `failed` or accept, bigger than expected → `needs_plan`, unclear request → simplest reading
+as an assumption); critic, test-strategy and test-review decide ambiguities themselves; review is unchanged; main runs the whole
+chain and ends with a **Needs you** summary. Kinds that may not ask get the exit 3 default: say which tab waits, list it under
+Needs you, `wait` again; main keeps this "Needs you" exit-3 line in auto modes too (a dialog or trust prompt in a child tab
+is always the user's). The agent files' `## Task autonomy` sections and the orchestrator skill's `## Auto modes` section say
+the same and defer to the block; in `interactive` their asking steps are unchanged.
+
+**Context.** `context.kind_context` and `context.build_context` take `autonomy=` and append `kind_rules` when it is not
+`interactive`; for main the block goes after `fit_budget`, so the 8000-character budget never cuts it. `session_start.inject`
+reads the mode for both. Without a state or in `interactive` the context is byte-for-byte the 0.5.3 one.
+
+**`pre-ask` hook.** PreToolUse `^AskUserQuestion$` → `herdr-agent hook pre-ask` (timeout 5), in `hooks/hooks.json` and at the end
+of `setup.HOOKS`. For an orchestrator kind that `may_ask` refuses it emits the `pre_tool` deny with `auto mode: decide yourself (see
+the Task autonomy block for the default) and record it with agent-report note decision`. Main (no kind), allowed kinds,
+`interactive` and any error reading the state stay silent. The gate is fail-open: it also stays silent when `HERDR_AGENT_KIND`
+is empty or the state read fails. It is a convenience that keeps forbidden kinds from asking, not a security boundary or access control.
+
+**agent-report guard fix** (`bash_guard.is_agent_report`). The resolved command is compared with
+`realpath(<config>/plugins/cache/agent-report)` and `realpath(<config>/plugins/marketplaces/agent-report)` instead of the
+realpath of `<config>` joined with the rest, so a `plugins` directory that is a symlink no longer denies `agent-report note`.
+
+**Prompt delivery** (`spawn.py`, after a Test Strategy tab sat with an empty input box: after the SessionStart hooks herdr reported
+`done`, which `turn_started` took as a started turn).
+- Positive signals only: a `type: user` entry (not `isMeta`) or a `queue-operation` enqueue/dequeue in the transcript after
+  `last_prompt_at_ns`, or a `result.json`/`result.md` newer than it. A herdr status alone proves nothing.
+- `idle` and `done` mean "ready for input", `unknown` too once every submit delay has passed; any other status without a signal
+  only means waiting until the deadline. The same rule holds in `turn_started`, `press_enter_until_started`, `prompt_lost` and the
+  watchdog. Enter is pressed only when the box still holds the prompt; a re-send only when it is empty; `blocked` gets neither.
+- `send_prompt` saves every prompt (`spawn`, `send`, automatic `continue`) as `<agent dir>/last-prompt.md` and records
+  `meta["last_prompt_path"]`; `ensure_submitted` and the watchdog re-send that prompt. `prompt.md` and `undelivered-prompt.md` are
+  unchanged.
+- Watchdog in `waiting.wait_interactive`: `HERDR_AGENT_PROMPT_WATCHDOG_S` (default 60) seconds after the last prompt, when the agent
+  is ready for input, its box is empty and no signal exists, it re-sends the last prompt once per prompt
+  (`meta["watchdog_resent_at_ns"]`, log `prompt was lost after start, re-sending`); when that does not start a turn either,
+  `notify_waiting` tells the user.
+
+**Tests.** `test_autonomy.py` (`task_autonomy` states, the whole `may_ask` table), `test_context.py` (blocks with and without a
+mode, the main block outside the budget), `test_hooks_pre_tool.py` (`pre-ask` deny and silence), `test_hooks_session_start.py`,
+`test_bash_guard.py` (symlinked `plugins`), `test_submit.py` and `test_wait.py` (the `done`-after-start incident, a normal start,
+`queue-operation`, the watchdog re-sending the last prompt, `blocked`), `test_agent_definitions.py` (a `## Task autonomy` section in
+every orchestrator file).

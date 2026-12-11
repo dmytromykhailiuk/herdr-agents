@@ -95,6 +95,14 @@ def load_state(root_sid, env=None):
     return data
 
 
+def task_autonomy(root_sid, env=None):
+    from .autonomy import INTERACTIVE, normalize
+    state = load_state(root_sid, env)
+    if state is None:
+        return INTERACTIVE
+    return normalize(state.get("autonomy"))
+
+
 def _inside(path, root):
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 

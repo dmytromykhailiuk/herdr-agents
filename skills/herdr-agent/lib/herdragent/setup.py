@@ -26,6 +26,7 @@ HOOKS = (
     ("PreToolUse", "^(Bash|Monitor)$", "pre-bash", 5),
     ("PreToolUse", "^(Edit|Write|MultiEdit|NotebookEdit)$", "pre-write", 5),
     ("PreToolUse", "^ExitPlanMode$", "pre-exit-plan", 5),
+    ("PreToolUse", "^AskUserQuestion$", "pre-ask", 5),
 )
 HOOK_EVENTS = ("SessionStart", "SessionEnd", "PreToolUse")
 HOOK_CMD_RE = re.compile(r"/bin/herdr-agent'?\"?\s+hook\s+(" + "|".join(re.escape(h[2]) for h in HOOKS) + r")(?![\w-])")

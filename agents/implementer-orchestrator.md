@@ -142,7 +142,31 @@ required behaviour, not just the written code. The same loop applies to plan, fi
   `agent-report note decision "<what>" --why "<why>"` when the agent-report CLI from your session context is
   available.
 - Never approve a sub-agent's permission or folder-trust dialog. Show it to the user and ask.
+- In auto modes the agent-worktree hooks deny or answer the prompts they can; a dialog that still appears is
+  the user's (see Task autonomy for exit 3).
 - Child exit codes: `0` use stdout; `3` a dialog, show it to the user and ask; `4` run
   `"$HERDR_AGENT" wait <id> --close` later; `5` the writer died or its tab was closed: its edits may be partial,
   mark the task `failed` and tell the user; `6` `"$HERDR_AGENT" screen <id>`; `7`
   `"$HERDR_AGENT" send <id> --prompt continue --wait --close`.
+
+## Task autonomy
+
+This section applies only when your session context has a block that starts with `Task autonomy (auto)` or
+`Task autonomy (full-auto)` (an agent-worktree task started in an auto mode; the user is mostly away). That block
+overrides every step of this file that asks the user or waits for their approval, as it says. Without the block
+(`interactive`) follow this file exactly as written.
+
+- Never call AskUserQuestion: a hook denies it. Decide yourself with the defaults below and record each
+  non-obvious choice with `agent-report note decision` (an interpretation with `agent-report note assumption`).
+- Free-form request (step 1): take the simplest compatible reading of anything unclear and record
+  `agent-report note assumption`.
+- Bigger than expected (step 6): finish with `needs_plan` at once, without asking.
+- After 3 test-review rounds (`## Test review` step 4): blocking remarks left → finish `failed` with the report;
+  only non-blocking ones left → accept the tests (`accepted with open remarks`, the remarks go to the report).
+- Reproducer `not_reproduced` or `cannot_reproduce`: fix from the description and record the assumption.
+- Exit 3 from a child (a dialog or a folder-trust refusal needs the user): do not ask; say in plain text
+  which tab waits for the user, add it to the Needs you list of your result file, and run `"$HERDR_AGENT" wait
+  <id>` again.
+- Never accept vault or retro proposals and never change harness files (CLAUDE.md, skills, agents, hooks,
+  settings); list them in your report.
+- Never stop idle: continue until you finish with `done`.

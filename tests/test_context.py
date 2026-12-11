@@ -36,6 +36,11 @@ class OrchestratorSkillTest(unittest.TestCase):
                         "## Opt-out", "## Plan mode"):
             self.assertIn(heading, self.text)
 
+    def test_auto_modes_section_is_in_the_core_before_reference(self):
+        self.assertIn("\n## Auto modes\n", self.text)
+        self.assertIn("\n## Reference\n", self.text)
+        self.assertLess(self.text.index("\n## Auto modes\n"), self.text.index("\n## Reference\n"))
+
 
 class HerdrAgentSkillTest(unittest.TestCase):
     def setUp(self):
@@ -226,6 +231,55 @@ class KindContextBashGuardTest(unittest.TestCase):
         for kind in policy.ORCHESTRATOR_KINDS:
             with self.subTest(kind=kind):
                 self.assertLessEqual(len(self.ctx(kind)), context.CONTEXT_BUDGET)
+
+
+class AutonomyContextTest(unittest.TestCase):
+    ENV = {"HERDR_ENV": "1"}
+
+    def test_interactive_main_unchanged(self):
+        base = context.build_context(env=self.ENV, cli_path=LONG_CLI)
+        for mode in (None, "interactive", "turbo"):
+            with self.subTest(mode=mode):
+                self.assertEqual(context.build_context(env=self.ENV, cli_path=LONG_CLI, autonomy=mode), base)
+        self.assertNotIn("Task autonomy", base)
+
+    def test_main_block_outside_budget_with_full_skill(self):
+        from herdragent import autonomy
+        base = context.build_context(env=self.ENV, cli_path=LONG_CLI)
+        for mode in ("auto", "full-auto"):
+            with self.subTest(mode=mode):
+                text = context.build_context(env=self.ENV, cli_path=LONG_CLI, autonomy=mode)
+                rules = autonomy.kind_rules("", mode)
+                self.assertEqual(text, base + "\n\n" + rules)
+                self.assertTrue(text.endswith(rules))
+                self.assertIn(f"Task autonomy ({mode})", text)
+
+    def test_main_block_survives_oversized_skill(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "SKILL.md"
+            p.write_text("# Big\n\n" + "\n\n".join(f"## Part {i}\n\n" + "x" * 900 for i in range(12)),
+                         encoding="utf-8")
+            text = context.build_context(env=self.ENV, cli_path=LONG_CLI, skill_path=p, autonomy="auto")
+            self.assertIn(f"Full rules: {p.resolve()}", text)
+            from herdragent import autonomy
+            self.assertTrue(text.endswith("\n\n" + autonomy.kind_rules("", "auto")))
+
+    def test_main_block_without_orchestrator_body(self):
+        text = context.build_context(env={"CLAUDE_ORCHESTRATOR": "off"}, cli_path=CLI, autonomy="auto")
+        self.assertTrue(text.startswith("Task autonomy (auto)"))
+
+    def test_kind_context(self):
+        from herdragent import autonomy, policy
+        env = {"HERDR_ARTIFACTS_DIR": "/tmp/a"}
+        for kind in policy.ORCHESTRATOR_KINDS:
+            base = context.kind_context(kind, env=env, cli=CLI)
+            self.assertEqual(context.kind_context(kind, env=env, cli=CLI, autonomy="interactive"), base)
+            self.assertNotIn("Task autonomy", base)
+            for mode in ("auto", "full-auto"):
+                with self.subTest(kind=kind, mode=mode):
+                    text = context.kind_context(kind, env=env, cli=CLI, autonomy=mode)
+                    self.assertEqual(text, base + "\n\n" + autonomy.kind_rules(kind, mode))
+        self.assertEqual(context.kind_context("writer", env=env, cli=CLI, autonomy="auto"), "")
 
 
 if __name__ == "__main__":

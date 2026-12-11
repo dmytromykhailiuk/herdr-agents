@@ -46,16 +46,25 @@ def orchestrator_kind(payload, env):
     return kind
 
 
+def task_mode(payload, env):
+    from .. import autonomy
+    try:
+        return autonomy.current(payload, env)
+    except Exception as e:
+        core.log(f"session-start autonomy: {e!r}")
+        return autonomy.INTERACTIVE
+
+
 def inject(payload, env, cli):
     if payload.get("source", "startup") not in INJECT_SOURCES:
         return
     kind = orchestrator_kind(payload, env)
     if kind:
         from ..context import kind_context
-        text = kind_context(kind, env=env, cli=cli)
+        text = kind_context(kind, env=env, cli=cli, autonomy=task_mode(payload, env))
     elif is_main_session(payload, env):
         from ..context import build_context
-        text = build_context(env=env, cli_path=cli)
+        text = build_context(env=env, cli_path=cli, autonomy=task_mode(payload, env))
     else:
         return
     if text:

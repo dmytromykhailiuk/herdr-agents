@@ -1,5 +1,5 @@
 {
-  "description": "Run Claude sub-agents in Herdr tabs: inject orchestrator and Herdr rules at session start, record launches for restore and forget sessions the user exits, redirect the Agent tool to herdr-agent inside Herdr, allow herdr-agent commands without prompts, keep orchestrator writes (Edit/Write and Bash/Monitor) inside their artifacts directory, and skip the ExitPlanMode dialog after a plan approved in the planner's tab.",
+  "description": "Run Claude sub-agents in Herdr tabs: inject orchestrator and Herdr rules at session start, record launches for restore and forget sessions the user exits, redirect the Agent tool to herdr-agent inside Herdr, allow herdr-agent commands without prompts, keep orchestrator writes (Edit/Write and Bash/Monitor) inside their artifacts directory, skip the ExitPlanMode dialog after a plan approved in the planner's tab, and in agent-worktree auto modes inject per-kind Task autonomy rules and deny AskUserQuestion to kinds that may not ask.",
   "hooks": {
     "SessionStart": [
       {
@@ -40,6 +40,12 @@
         "matcher": "^ExitPlanMode$",
         "hooks": [
           {"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/herdr-agent/bin/herdr-agent\" hook pre-exit-plan", "timeout": 5}
+        ]
+      },
+      {
+        "matcher": "^AskUserQuestion$",
+        "hooks": [
+          {"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/skills/herdr-agent/bin/herdr-agent\" hook pre-ask", "timeout": 5}
         ]
       }
     ]

@@ -487,6 +487,26 @@ def pre_write(raw, env):
     }})
 
 
+def pre_ask(raw, env):
+    kind = env.get("HERDR_AGENT_KIND") or ""
+    if not kind:
+        return
+    from .. import autonomy
+    try:
+        payload = common.parse_payload(raw)
+        mode = autonomy.current(payload, env)
+    except Exception as e:
+        core.log(f"pre-ask: {e!r}")
+        return
+    if autonomy.may_ask(kind, mode):
+        return
+    common.emit({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": autonomy.ASK_DENY_REASON,
+    }})
+
+
 def main(argv=None):
     argv = list(argv or [])
     name = argv[0] if argv else ""
@@ -499,6 +519,8 @@ def main(argv=None):
             pre_bash(raw, env)
         elif name == "pre-write":
             pre_write(raw, env)
+        elif name == "pre-ask":
+            pre_ask(raw, env)
         elif name == "pre-agent":
             payload = common.parse_payload(raw)
             if payload is not None:

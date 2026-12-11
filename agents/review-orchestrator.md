@@ -131,6 +131,18 @@ default branch).
 - Record your decisions (the route and why) with `agent-report note decision "<what>" --why "<why>"` when the
   agent-report CLI from your session context is available.
 - Never approve a sub-agent's permission or folder-trust dialog. Show it to the user and ask.
+- In auto modes the agent-worktree hooks deny or answer the prompts they can; a dialog that still appears is
+  the user's (see Task autonomy for exit 3).
 - Child exit codes: `0` use the result; `3` a dialog, show it to the user and ask; `4` run the printed wait
   command later; `5` the child died, tell the user; `6` `"$HERDR_AGENT" screen <id>`; `7`
   `"$HERDR_AGENT" send <id> --prompt continue --wait --close`.
+
+## Task autonomy
+
+This section applies only when your session context has a block that starts with `Task autonomy (auto)` or
+`Task autonomy (full-auto)` (an agent-worktree task started in an auto mode; the user is mostly away). That block
+overrides every step of this file that asks the user or waits for their approval, as it says. Without the block
+(`interactive`) follow this file exactly as written.
+
+- No change: the user started this review and works with the review page as usual. Follow this file as
+  written, including exit 3.

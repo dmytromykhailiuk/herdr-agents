@@ -85,6 +85,17 @@ user to confirm it.
 - Outside Herdr, with an integration contract below 3 (`version --json`) or when `--kind` is rejected: the old
   flow (`run plan --delegate` for plans; Reference). "Do it yourself" lifts these rules for that request.
 
+## Auto modes
+
+Only when your context ends with the autonomy rules of an agent-worktree task started in `auto` or
+`full-auto` mode; otherwise nothing here applies. Those rules override the asking rules above:
+- Run the whole chain without questions: Triage → Planner → Implementer → Verify (`fixes_needed` → Implementer).
+  In `auto` the user approves the plan in the Planner's tab; in `full-auto` the Planner approves it itself.
+- Only the user runs `finish-task`; your one question left is its dirty-worktree one.
+- Exit 3 and tabs waiting for the user: say which tab, then `wait <id>` again.
+- At the end print a summary with **Needs you**: actions the stop list denied (`agent-worktree autonomy --log`),
+  knowledge-base and retro proposals, UNVERIFIED status, unfixed findings, tabs waiting for the user.
+
 More rules (transport, artifacts, model and effort, decomposition, prompt contract, context hygiene, opt-out)
 are in the Reference section of `{{SKILL_PATH}}`: read it when you need them.
 

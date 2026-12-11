@@ -1004,5 +1004,88 @@ class PreWriteTest(IsolatedTestCase):
         self.assertIsNone(self.decision(self.repo / "src.py", env=self.kind_env(HERDR_AGENTS="off")))
 
 
+
+class PreAskTest(IsolatedTestCase):
+    ROOT = "root-sid-1"
+
+    def setUp(self):
+        super().setUp()
+        self.wt_state = self.root / "wt-state"
+
+    def write_state(self, mode=None, raw=None):
+        path = self.wt_state / "sessions" / f"{self.ROOT}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if raw is None:
+            raw = json.dumps({"version": 1, "root_session_id": self.ROOT, "status": "active", "mode": "single",
+                              "repos": [], "autonomy": mode})
+        path.write_text(raw, encoding="utf-8")
+
+    def ask(self, kind, root=ROOT, session_id="child-own", raw=None, **extra):
+        env = self.herdr_env(AGENT_WORKTREE_STATE_DIR=str(self.wt_state), **extra)
+        if kind:
+            env.update(HERDR_AGENT_KIND=kind, HERDR_AGENT_DEPTH="1", HERDR_AGENT_ID=f"{kind}-1")
+        if root:
+            env["HERDR_ROOT_SESSION_ID"] = root
+        payload = raw if raw is not None else {
+            "session_id": session_id, "tool_name": "AskUserQuestion", "tool_input": {"questions": []}}
+        r = self.run_hook("pre-ask", payload, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def assert_denied(self, r):
+        self.assertEqual(r.json(), {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "auto mode: decide yourself (see the Task autonomy block for the default) "
+                                        "and record it with agent-report note decision",
+        }})
+
+    def test_matches_may_ask_table(self):
+        sys.path.insert(0, str(LIB))
+        from herdragent import autonomy
+        kinds = ("implementer", "critic", "test-strategy", "test-review", "design", "verify", "planner", "triage",
+                 "research", "reproducer", "review", "writer")
+        for mode in ("auto", "full-auto"):
+            self.write_state(mode)
+            for kind in kinds:
+                with self.subTest(mode=mode, kind=kind):
+                    r = self.ask(kind)
+                    if autonomy.may_ask(kind, mode):
+                        self.assertEqual(r.stdout, "")
+                    else:
+                        self.assert_denied(r)
+
+    def test_forbidden_examples(self):
+        self.write_state("auto")
+        self.assert_denied(self.ask("implementer"))
+        self.assertEqual(self.ask("verify").stdout, "")
+        self.write_state("full-auto")
+        self.assert_denied(self.ask("verify"))
+        self.assert_denied(self.ask("design"))
+        self.assertEqual(self.ask("planner").stdout, "")
+
+    def test_main_is_silent(self):
+        self.write_state("full-auto")
+        self.assertEqual(self.ask("", root=None, session_id=self.ROOT).stdout, "")
+
+    def test_silent_without_mode(self):
+        for name, setup in (("no state", lambda: None), ("interactive", lambda: self.write_state("interactive")),
+                            ("old state", lambda: self.write_state(None)),
+                            ("broken json", lambda: self.write_state(raw="{x"))):
+            with self.subTest(name):
+                setup()
+                self.assertEqual(self.ask("implementer").stdout, "")
+
+    def test_root_from_payload_when_env_missing(self):
+        self.write_state("auto")
+        self.assert_denied(self.ask("implementer", root=None, session_id=self.ROOT))
+        self.assertEqual(self.ask("implementer", root=None, session_id="other").stdout, "")
+
+    def test_garbage_payload_and_master_switch(self):
+        self.write_state("auto")
+        self.assert_denied(self.ask("implementer", raw="not json"))
+        self.assertEqual(self.ask("implementer", HERDR_AGENTS="off").stdout, "")
+
+
 if __name__ == "__main__":
     unittest.main()

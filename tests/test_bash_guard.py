@@ -488,6 +488,25 @@ class ToolsTest(BashGuardBase):
         report = self.fake_exe("plugins/marketplaces/agent-report/skills/agent-report/bin/agent-report")
         self.assert_allowed([f"{report} note decision x --why y"])
 
+    def test_agent_report_allowed_when_plugins_dir_is_symlink(self):
+        config = self.root / "linked-config"
+        config.mkdir()
+        (config / "plugins").symlink_to(self.claude / "plugins")
+        report = self.fake_exe("plugins/marketplaces/agent-report/skills/agent-report/bin/agent-report")
+        self.env["CLAUDE_CONFIG_DIR"] = str(config)
+        via_link = config / "plugins/cache/agent-report/agent-report/0.0.0/skills/agent-report/bin/agent-report"
+        self.assert_allowed([
+            f"{self.agent_report} note decision x --why y",
+            f"{via_link} note decision x --why y",
+            f"{report} note decision x --why y",
+            f"{config / 'plugins/marketplaces/agent-report/skills/agent-report/bin/agent-report'} note decision x",
+        ])
+        lookalike = self.root / "other" / "plugins/cache/agent-report/agent-report/0.0.0/skills/agent-report/bin"
+        lookalike.mkdir(parents=True)
+        (lookalike / "agent-report").write_text("#!/bin/sh\n", encoding="utf-8")
+        (lookalike / "agent-report").chmod(0o755)
+        self.assert_denied([f"{lookalike / 'agent-report'} note decision x --why y"])
+
     def test_agent_report_and_vault_must_live_in_plugin_dirs(self):
         stray = self.root / "elsewhere" / "skills" / "agent-report" / "bin" / "agent-report"
         stray.parent.mkdir(parents=True)

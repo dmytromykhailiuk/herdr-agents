@@ -129,7 +129,15 @@ def fit_budget(text, skill_path=None, budget=CONTEXT_BUDGET):
     return head + tail
 
 
-def build_context(env=None, cli_path=None, skill_path=None):
+def with_autonomy(text, kind, autonomy):
+    from .autonomy import kind_rules
+    rules = kind_rules(kind, autonomy)
+    if not rules:
+        return text
+    return f"{text}\n\n{rules}" if text else rules
+
+
+def build_context(env=None, cli_path=None, skill_path=None, autonomy=None):
     env = env if env is not None else os.environ
     cli_path = cli_path or default_cli_path()
     parts = []
@@ -139,7 +147,7 @@ def build_context(env=None, cli_path=None, skill_path=None):
         parts.append(body)
     if core.in_herdr(env):
         parts.append(herdr_brief(cli_path) if body else herdr_section(cli_path, planner=orchestrator))
-    return fit_budget("\n\n".join(parts), skill_path)
+    return with_autonomy(fit_budget("\n\n".join(parts), skill_path), "", autonomy)
 
 
 def child_lines(kind, cli):
@@ -177,7 +185,7 @@ def write_guard_line(kind):
             "directory or /dev/null; anything else is denied. Code changes go to the agents you launch.")
 
 
-def kind_context(kind, env=None, cli=None):
+def kind_context(kind, env=None, cli=None, autonomy=None):
     from . import artifacts, policy
     if not policy.is_orchestrator(kind):
         return ""
@@ -205,4 +213,4 @@ def kind_context(kind, env=None, cli=None):
     if checked:
         lines.append(f"- For status {', '.join(checked)} the result file must follow the unified format: "
                      f"{TASKS_FORMAT}")
-    return "\n".join(lines)
+    return with_autonomy("\n".join(lines), kind, autonomy)

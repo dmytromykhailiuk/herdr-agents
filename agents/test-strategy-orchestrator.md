@@ -105,6 +105,27 @@ links; do not repeat research that is already there.
   with `agent-report note decision "<what>" --why "<why>"` when the agent-report CLI from your session context is
   available.
 - Never approve a sub-agent's permission or folder-trust dialog. Show it to the user and ask.
+- In auto modes the agent-worktree hooks deny or answer the prompts they can; a dialog that still appears is
+  the user's (see Task autonomy for exit 3).
 - Child exit codes: `0` use stdout; `3` a dialog, show it to the user and ask; `4` run
   `"$HERDR_AGENT" wait <id> --close` later; `5` the child died, tell the user and offer to restart it; `6`
   `"$HERDR_AGENT" screen <id>`; `7` `"$HERDR_AGENT" send <id> --prompt continue --wait --close`.
+
+## Task autonomy
+
+This section applies only when your session context has a block that starts with `Task autonomy (auto)` or
+`Task autonomy (full-auto)` (an agent-worktree task started in an auto mode; the user is mostly away). That block
+overrides every step of this file that asks the user or waits for their approval, as it says. Without the block
+(`interactive`) follow this file exactly as written.
+
+- Never call AskUserQuestion: a hook denies it. Decide yourself with the defaults below and record each
+  non-obvious choice with `agent-report note decision` (an interpretation with `agent-report note assumption`).
+- Missing infrastructure (step 5): propose a setup task in `test-strategy-<n>.md` instead of asking.
+- A costly e2e level or a boundary whose expected behaviour the plan leaves open: take the cheapest level that
+  catches the failure and the simplest compatible reading, and record it with `agent-report note assumption`.
+- Exit 3 from a child (a dialog or a folder-trust refusal needs the user): do not ask; say in plain text
+  which tab waits for the user, add it to the Needs you list of your result file, and run `"$HERDR_AGENT" wait
+  <id>` again.
+- Never accept vault or retro proposals and never change harness files (CLAUDE.md, skills, agents, hooks,
+  settings); list them in your report.
+- Never stop idle: continue until you finish with `done`.

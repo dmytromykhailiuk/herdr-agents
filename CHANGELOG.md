@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0 - 2026-12-11
+
+Integration stays 3.
+
+- agent-worktree auto modes: when the root session's agent-worktree task has `autonomy: auto` or `full-auto` in its state file (read-only; root from `HERDR_ROOT_SESSION_ID`, then the hook payload's `session_id`, then `CLAUDE_CODE_SESSION_ID`), the SessionStart hook appends a `Task autonomy (<mode>)` block with the rules of the session's kind to every orchestrator and to the main session (for main after the context budget, so it is never cut). A missing, unknown, `finished` or unreadable state means `interactive`, and then the context is byte-for-byte unchanged.
+- New PreToolUse hook `pre-ask` (`^AskUserQuestion$`, timeout 5) denies AskUserQuestion in auto modes to the kinds that may not ask: implementer, critic, test-strategy and test-review in both modes, design and verify in `full-auto`. Main, the allowed kinds, `interactive` and state read errors stay silent. Manual installs re-run `herdr-agent setup`. The gate is fail-open (an empty `HERDR_AGENT_KIND` or an unreadable state stays silent): a convenience, not a security boundary.
+- Every orchestrator file gets a `## Task autonomy` section that defers to the block (planner: Critic, self-approval with `Approved by: planner (full-auto)` in `full-auto`; design: self-approved mockups in `full-auto`; verify: `vloop begin` without `--max-failed`, automatic browser QA consent, cheap in-scope minor fixes, UNVERIFIED accept at the cap in `full-auto`; implementer, critic, test-strategy, test-review, reproducer: defaults instead of questions; triage and research: ask only about an unclear task; review: unchanged), and a line that dialogs the agent-worktree hooks do not answer stay the user's. The orchestrator skill gets an `## Auto modes` section for main (the whole chain without questions, a **Needs you** summary at the end). In `interactive` every asking step is unchanged.
+- Bash guard: `agent-report` is matched against the realpath of `<config>/plugins/{cache,marketplaces}/agent-report`, so `agent-report note` works when the `plugins` directory is a symlink.
+- Prompt delivery: a turn counts as started only on a positive signal (a user entry or a queued prompt in the transcript after the prompt, or a newer result); herdr's `idle` and `done` both mean "ready for input" (`unknown` too after the submit delays), so a tab that shows `done` after its SessionStart hooks is no longer taken as busy and its lost prompt is re-sent. Every prompt sent is saved as `<agent dir>/last-prompt.md` (`meta.last_prompt_path`) and re-sends use it.
+- Watchdog in an interactive `wait`: `HERDR_AGENT_PROMPT_WATCHDOG_S` (default `60`) seconds after a prompt, an agent ready for input with an empty box and no turn gets the last prompt re-sent once (`prompt was lost after start, re-sending`); if that does not start a turn either, the user is notified. A `blocked` agent is left alone.
+- Main keeps a "Needs you" exit-3 line in auto modes: a dialog or folder-trust prompt in a child tab is never answered automatically, so main lists the waiting tab and `wait`s again.
+- Submit diagnostics: when the agent's transcript cannot be found (e.g. `CLAUDE_CONFIG_DIR` passed via `--env`), a `[herdr-agent] <id>: transcript for session ... not found under <dir>` line is logged once per submit attempt.
+
 ## 0.5.3 - 2026-12-09
 
 Integration stays 3.

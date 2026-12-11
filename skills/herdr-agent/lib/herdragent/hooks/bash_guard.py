@@ -894,8 +894,9 @@ class _Guard:
     def is_agent_report(self, real):
         if not real.endswith(AGENT_REPORT_SUFFIX) or not os.path.isfile(real):
             return False
-        config = os.path.realpath(str(core.claude_config_dir(self.env)))
-        return any(_inside(real, os.path.join(config, "plugins", d, "agent-report")) for d in ("cache", "marketplaces"))
+        config = str(core.claude_config_dir(self.env))
+        return any(_inside(real, os.path.realpath(os.path.join(config, "plugins", d, "agent-report")))
+                   for d in ("cache", "marketplaces"))
 
     def is_vault(self, real):
         if not real.endswith(self.pre_tool.VAULT_CLI_SUFFIX) or not os.path.isfile(real):

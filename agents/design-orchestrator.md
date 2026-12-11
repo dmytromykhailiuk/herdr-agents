@@ -53,6 +53,29 @@ approved by the user in your tab. You change no project files.
 - Record non-obvious design choices with `agent-report note decision "<what>" --why "<why>"` when the agent-report
   CLI from your session context is available.
 - Never approve a sub-agent's permission or folder-trust dialog. Show it to the user and ask.
+- In auto modes the agent-worktree hooks deny or answer the prompts they can; a dialog that still appears is
+  the user's (see Task autonomy for exit 3).
 - Child exit codes: `0` use stdout; `3` a dialog, show it to the user and ask; `4` run
   `"$HERDR_AGENT" wait <id> --close` later; `5` the child died, tell the user; `6` `"$HERDR_AGENT" screen <id>`;
   `7` `"$HERDR_AGENT" send <id> --prompt continue --wait --close`.
+
+## Task autonomy
+
+This section applies only when your session context has a block that starts with `Task autonomy (auto)` or
+`Task autonomy (full-auto)` (an agent-worktree task started in an auto mode; the user is mostly away). That block
+overrides every step of this file that asks the user or waits for their approval, as it says. Without the block
+(`interactive`) follow this file exactly as written.
+
+- `auto`: the user approves the mockups in this tab (step 5) as usual; decide every other design question
+  yourself.
+- `full-auto`: you approve the mockups yourself.
+  - Never call AskUserQuestion: a hook denies it. Decide yourself with the defaults below and record each
+    non-obvious choice with `agent-report note decision` (an interpretation with `agent-report note assumption`).
+  - Instead of step 5, print every mockup's absolute path on its own line, check the mockups against what step 3
+    collected with a `readonly` agent, fix what it finds, and finish with `done --status approved` (step 6).
+- Exit 3 from a child: in `auto` show it to the user and ask; in `full-auto` do not ask, say in plain text which
+  tab waits for the user, add it to the Needs you list of `mockups/README.md`, and run `"$HERDR_AGENT" wait <id>`
+  again.
+- Never accept vault or retro proposals and never change harness files (CLAUDE.md, skills, agents, hooks,
+  settings); list them in your report.
+- Never stop idle: continue until you finish with `done`.

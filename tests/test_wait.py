@@ -39,6 +39,9 @@ class Clock:
     def monotonic(self):
         return self.now
 
+    def time_ns(self):
+        return SINCE + int(self.now * SEC)
+
     def sleep(self, s):
         self.sleeps += 1
         if self.sleeps > 10_000:
@@ -83,7 +86,7 @@ class WaitTest(unittest.TestCase):
             "agent_info": agent_info,
             "pane_exists": lambda _p: True,
             "save_meta": lambda _m: None,
-            "screen": lambda _m: "",
+            "screen": lambda _m, **_k: "",
             "transcript_last": lambda _m, _s: (self.last_text, False if self.last_text else None),
             "transcript_fallback": lambda _m, _s: self.last_text,
             "api_error_check": lambda _m, _s, _t: self.api_error,
@@ -270,6 +273,125 @@ class WaitTest(unittest.TestCase):
         status, text, _ = self.wait()
         self.assertEqual((status, text), ("done", "final"))
         self.assertEqual(self.clock.now, 0.0)
+
+
+class PromptWatchdogTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="herdr-watchdog-test-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        env = mock.patch.dict(os.environ, {"HERDR_AGENT_ROOT": str(self.dir)}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("HERDR_AGENT_PROMPT_WATCHDOG_S", None)
+        agent = self.dir / "w1"
+        agent.mkdir()
+        (agent / "prompt.md").write_text("first prompt", encoding="utf-8")
+        (agent / "last-prompt.md").write_text("second prompt", encoding="utf-8")
+        self.last_prompt_path = str(agent / "last-prompt.md")
+        self.clock = Clock()
+        self.logs = []
+        self.reset()
+
+        def herdr(*args, **_kw):
+            self.events.append(("herdr", list(args), self.clock.now))
+            if args[:2] == ("agent", "prompt") and self.start_on_resend:
+                self.started = True
+            return {}
+
+        patches = {
+            "time": self.clock,
+            "fresh_done": lambda _m, _s: None,
+            "agent_info": lambda _aid: {"agent_status": self.status, "pane_id": "p1"},
+            "pane_exists": lambda _p: True,
+            "save_meta": lambda _m: None,
+            "turn_api_error": lambda _m: None,
+            "turn_started": lambda _m, _since: self.started,
+            "input_empty": lambda _m: self.box_empty,
+            "herdr": herdr,
+            "ensure_submitted": lambda m, text, **kw: self.events.append(("ensure", text, kw)),
+            "notify_waiting": lambda _m, key: self.events.append(("notify", key, self.clock.now)),
+            "log": self.logs.append,
+        }
+        for name, value in patches.items():
+            p = mock.patch.object(waiting, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def reset(self, status="done"):
+        self.meta = {"id": "w1", "pane_id": "p1", "session_id": "s1", "interactive": True,
+                     "last_prompt_at_ns": SINCE, "last_prompt_path": self.last_prompt_path}
+        self.clock.now, self.clock.sleeps, self.clock.events = 0.0, 0, []
+        self.status = status
+        self.started = False
+        self.box_empty = True
+        self.start_on_resend = False
+        self.events = []
+        self.logs.clear()
+
+    def wait(self, timeout=200):
+        return waiting.wait_interactive(self.meta, timeout)
+
+    def prompts(self):
+        return [e for e in self.events if e[0] == "herdr" and e[1][:2] == ["agent", "prompt"]]
+
+    def resent_logs(self):
+        return [m for m in self.logs if "prompt was lost after start, re-sending" in m]
+
+    def test_d_resends_the_last_prompt_once_then_notifies(self):
+        for status in ("done", "idle", "unknown"):
+            with self.subTest(status=status):
+                self.reset(status)
+                status_out, _, _ = self.wait()
+                self.assertEqual(status_out, "timeout")
+                prompts = self.prompts()
+                self.assertEqual([e[1] for e in prompts], [["agent", "prompt", "w1", "second prompt"]])
+                self.assertGreaterEqual(prompts[0][2], waiting.PROMPT_WATCHDOG_S)
+                self.assertEqual(len(self.resent_logs()), 1)
+                self.assertIn(("ensure", "second prompt", {"attempts": 0}), self.events)
+                after = [e for e in self.events[self.events.index(prompts[0]):] if e[0] == "notify"]
+                self.assertEqual([e[1] for e in after][:1], ["idle"])
+                self.assertTrue(any("did not start a turn either" in m for m in self.logs))
+                self.assertEqual(self.meta["watchdog_resent_at_ns"], self.meta["last_prompt_at_ns"])
+                self.assertGreater(self.meta["last_prompt_at_ns"], SINCE)
+
+    def test_resent_prompt_that_starts_a_turn_is_not_notified_again(self):
+        self.start_on_resend = True
+        self.wait()
+        self.assertEqual(len(self.prompts()), 1)
+        resend_at = self.prompts()[0][2]
+        self.assertEqual([e for e in self.events if e[0] == "notify" and e[2] >= resend_at], [])
+        self.assertFalse(any("did not start a turn either" in m for m in self.logs))
+
+    def test_watchdog_delay_comes_from_the_env(self):
+        os.environ["HERDR_AGENT_PROMPT_WATCHDOG_S"] = "5"
+        self.wait(timeout=30)
+        self.assertEqual(len(self.prompts()), 1)
+        self.assertGreaterEqual(self.prompts()[0][2], 5)
+        self.assertLess(self.prompts()[0][2], 8)
+
+    def test_resend_happens_once_per_prompt_across_waits(self):
+        self.wait()
+        self.wait()
+        self.assertEqual(len(self.prompts()), 1)
+        self.assertEqual(len(self.resent_logs()), 1)
+
+    def test_e_blocked_or_working_agent_gets_no_action(self):
+        for status in ("blocked", "working"):
+            with self.subTest(status=status):
+                self.reset(status)
+                self.wait()
+                self.assertEqual(self.prompts(), [])
+                self.assertEqual(self.resent_logs(), [])
+                self.assertNotIn("watchdog_resent_at_ns", self.meta)
+
+    def test_no_action_with_a_turn_signal_or_text_in_the_box(self):
+        for started, box_empty in ((True, True), (False, False)):
+            with self.subTest(started=started, box_empty=box_empty):
+                self.reset()
+                self.started, self.box_empty = started, box_empty
+                self.wait()
+                self.assertEqual(self.prompts(), [])
+                self.assertEqual(self.resent_logs(), [])
 
 
 class SettledTest(unittest.TestCase):

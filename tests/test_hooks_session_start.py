@@ -348,6 +348,71 @@ class SessionStartKindTest(IsolatedTestCase):
         self.assertIn("HERDR_ARTIFACTS_DIR is missing", self.start(env))
 
 
+
+class SessionStartAutonomyTest(IsolatedTestCase):
+    ROOT = "root-sid-1"
+    ADIR = "/tmp/herdr-artifacts"
+
+    def setUp(self):
+        super().setUp()
+        self.wt_state = self.root / "wt-state"
+
+    def write_state(self, mode, status="active", sid=None):
+        path = self.wt_state / "sessions" / f"{sid or self.ROOT}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {"version": 1, "root_session_id": sid or self.ROOT, "status": status, "mode": "lazy", "repos": []}
+        if mode is not None:
+            data["autonomy"] = mode
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def main_env(self, **extra):
+        return self.herdr_env(HERDR_AGENTS_RECORD="off", AGENT_WORKTREE_STATE_DIR=str(self.wt_state), **extra)
+
+    def kind_env(self, kind, **extra):
+        return self.main_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_KIND=kind, HERDR_AGENT_ID=f"{kind}-abc123",
+                             HERDR_ARTIFACTS_DIR=self.ADIR, HERDR_ROOT_SESSION_ID=self.ROOT, **extra)
+
+    def start(self, env, sid):
+        r = self.run_hook("session-start", {"session_id": sid, "source": "startup", "cwd": str(self.root)}, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.json()["hookSpecificOutput"]["additionalContext"]
+
+    def test_interactive_and_no_state_unchanged(self):
+        base_main = self.start(self.main_env(), self.ROOT)
+        base_kind = self.start(self.kind_env("implementer"), "child-own")
+        self.assertNotIn("Task autonomy", base_main + base_kind)
+        for mode, status in (("interactive", "active"), (None, "active"), ("turbo", "active"), ("auto", "finished")):
+            with self.subTest(mode=mode, status=status):
+                self.write_state(mode, status)
+                self.assertEqual(self.start(self.main_env(), self.ROOT), base_main)
+                self.assertEqual(self.start(self.kind_env("implementer"), "child-own"), base_kind)
+
+    def test_main_gets_block_from_payload_session(self):
+        for mode in ("auto", "full-auto"):
+            with self.subTest(mode=mode):
+                self.write_state(mode)
+                text = self.start(self.main_env(CLAUDE_CODE_SESSION_ID="other"), self.ROOT)
+                self.assertIn(f"Task autonomy ({mode})", text)
+                self.assertIn("Triage → Planner → Implementer → Verify", text)
+                self.assertNotIn("Task autonomy", self.start(self.main_env(), "other-session"))
+
+    def test_main_falls_back_to_claude_code_session_id(self):
+        self.write_state("auto")
+        r = self.run_hook("session-start", {"source": "startup"}, env=self.main_env(CLAUDE_CODE_SESSION_ID=self.ROOT))
+        self.assertIn("Task autonomy (auto)", r.json()["hookSpecificOutput"]["additionalContext"])
+
+    def test_orchestrator_gets_kind_block_from_root(self):
+        self.write_state("full-auto")
+        text = self.start(self.kind_env("planner"), "child-own")
+        self.assertIn("# herdr-agents: planner orchestrator", text)
+        self.assertIn("Task autonomy (full-auto)", text)
+        self.assertIn("Approved by: planner (full-auto)", text)
+        text = self.start(self.kind_env("implementer"), "child-own")
+        self.assertIn("Never call AskUserQuestion", text)
+        no_root = self.kind_env("planner")
+        no_root.pop("HERDR_ROOT_SESSION_ID")
+        self.assertNotIn("Task autonomy", self.start(no_root, "child-own"))
+
 class SessionEndCascadeTest(unittest.TestCase):
     def setUp(self):
         from unittest import mock

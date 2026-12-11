@@ -77,7 +77,7 @@ class HookPermsTest(SetupTestCase):
     def test_hooks_shape(self):
         self.setup_cmd("setup", "--only", "hook")
         cmds = self.hook_commands(self.settings_data())
-        self.assertEqual(len(cmds), 6)
+        self.assertEqual(len(cmds), 7)
         self.assertEqual(cmds[0], ("SessionStart", "^(startup|resume|clear|compact)$",
                                    f"'{self.cli}' hook session-start", 10))
         self.assertEqual(cmds[1], ("SessionEnd", "^(prompt_input_exit|logout)$",
@@ -87,6 +87,7 @@ class HookPermsTest(SetupTestCase):
         self.assertEqual(cmds[4], ("PreToolUse", "^(Edit|Write|MultiEdit|NotebookEdit)$",
                                    f"'{self.cli}' hook pre-write", 5))
         self.assertEqual(cmds[5], ("PreToolUse", "^ExitPlanMode$", f"'{self.cli}' hook pre-exit-plan", 5))
+        self.assertEqual(cmds[6], ("PreToolUse", "^AskUserQuestion$", f"'{self.cli}' hook pre-ask", 5))
 
     def test_hooks_match_plugin_hooks_json(self):
         plugin = json.loads((REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
@@ -160,7 +161,7 @@ class HookPermsTest(SetupTestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         data = self.settings_data()
         cmds = self.hook_commands(data)
-        self.assertEqual(len(cmds), 6)
+        self.assertEqual(len(cmds), 7)
         self.assertTrue(all(str(moved) in c[2] for c in cmds))
         self.assertFalse(any(str(self.cli) in r for r in data["permissions"]["allow"]))
 
@@ -175,7 +176,7 @@ class HookPermsTest(SetupTestCase):
         p = self.setup_cmd("setup", "--only", "hook")
         self.assertEqual(p.returncode, 0, p.stderr)
         cmds = self.hook_commands(self.settings_data())
-        self.assertEqual(len(cmds), 6)
+        self.assertEqual(len(cmds), 7)
         pre_bash = [c for c in cmds if c[2].endswith("hook pre-bash")]
         self.assertEqual(pre_bash, [("PreToolUse", "^(Bash|Monitor)$", f"'{self.cli}' hook pre-bash", 5)])
         self.assertFalse(any(c[1] == "^Bash$" for c in cmds))

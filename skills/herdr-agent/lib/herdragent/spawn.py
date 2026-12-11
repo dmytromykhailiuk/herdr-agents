@@ -316,6 +316,7 @@ def send_prompt(meta, prompt):
         return meta, "blocked", {"screen": screen(meta)}
     if info.get("agent_status") == "working":
         return meta, "busy", {"hint": f"agent is mid-turn; run `{cli_ref()} wait {meta['id']}` first"}
+    meta["last_prompt_path"] = save_last_prompt(meta, prompt)
     meta["last_prompt_at_ns"] = time.time_ns()
     meta["prompts"] = meta.get("prompts", 0) + 1
     meta["status"] = "working"
@@ -340,6 +341,29 @@ def send_prompt(meta, prompt):
     return meta, "working", {}
 
 
+def save_last_prompt(meta, prompt):
+    path = os.path.join(agent_dir(meta["id"]), LAST_PROMPT_FILE)
+    core.atomic_write(path, prompt)
+    return path
+
+
+def last_prompt(meta):
+    """The last prompt sent to the agent: last-prompt.md, or prompt.md for agents spawned
+    before it existed; None when neither can be read."""
+    d = agent_dir(meta["id"])
+    for path in (meta.get("last_prompt_path"), os.path.join(d, LAST_PROMPT_FILE), os.path.join(d, "prompt.md")):
+        if not path:
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            continue
+        if text.strip():
+            return text
+    return None
+
+
 def prompt_file_for(meta, prompt):
     d = agent_dir(meta["id"])
     path = os.path.join(d, "prompt.md")
@@ -354,11 +378,14 @@ def prompt_file_for(meta, prompt):
     return path
 
 
+LAST_PROMPT_FILE = "last-prompt.md"
 SUBMIT_DELAYS = (2, 3, 5, 8, 12)
 RESEND_ATTEMPTS = 2
 SUBMIT_POLL = 0.5
 SCREEN_LINES = 200
 RULE_CHARS = {"─", "━", "-"}
+READY_STATES = ("idle", "done")
+QUEUED_OPERATIONS = ("enqueue", "dequeue")
 
 
 def submit_delays():
@@ -405,6 +432,7 @@ def prompt_pending(box, prompt):
 
 
 def transcript_has_user_turn(meta, since_ns):
+    """True when the transcript has a user entry (not meta) or a queued prompt written after since_ns."""
     path = transcript_path_for(meta.get("session_id"), meta.get("claude_config_dir") or os.environ.get("CLAUDE_CONFIG_DIR"))
     if not path:
         return False
@@ -429,16 +457,40 @@ def transcript_has_user_turn(meta, since_ns):
             pass
         if e.get("type") == "user" and not e.get("isMeta"):
             return True
+        if e.get("type") == "queue-operation" and e.get("operation") in QUEUED_OPERATIONS:
+            return True
     return False
 
 
-def turn_started(meta, since):
+def result_written_since(meta, since):
     r = read_result(meta)
     if r and r.get("written_at_ns", 0) > since:
         return True
-    if (agent_info(meta["id"]) or {}).get("agent_status") != "idle":
-        return True
-    return transcript_has_user_turn(meta, since)
+    try:
+        return os.stat(os.path.join(agent_dir(meta["id"]), "result.md")).st_mtime_ns > since
+    except OSError:
+        return False
+
+
+def turn_started(meta, since):
+    """True only on a positive sign of a turn after `since`: a fresh result, or a user entry or a
+    queued prompt in the transcript. An agent status alone proves nothing: after the SessionStart
+    hooks herdr reports `done` (or `working` while they run) for an agent that never saw the prompt."""
+    return result_written_since(meta, since) or transcript_has_user_turn(meta, since)
+
+
+def ready_for_input(status, exhausted=False):
+    """herdr's `idle` and `done` both mean the agent waits for input; `unknown` counts as that only
+    once every submit delay has passed."""
+    return status in READY_STATES or (exhausted and status == "unknown")
+
+
+def agent_status(meta):
+    return (agent_info(meta["id"]) or {}).get("agent_status")
+
+
+def input_empty(meta):
+    return not input_box(screen(meta, lines=SCREEN_LINES)).strip().lstrip("❯>").strip()
 
 
 def ensure_submitted(meta, prompt, delays=None, attempts=None):
@@ -446,14 +498,17 @@ def ensure_submitted(meta, prompt, delays=None, attempts=None):
 
     `herdr agent prompt` pastes the text and presses Enter. When the TUI does not see the
     burst as a bracketed paste, it is taken as typed text and the trailing Enter is lost,
-    leaving the prompt unsent in the input box. Submission is confirmed by agent state
-    (not idle, a result, or a user entry in the transcript); while none shows up, press
-    Enter with backoff, only if the input box still holds our text and never while the
-    agent is blocked on a dialog (the user decides there). When the text never reached the
-    box at all (still idle, empty box, no user entry), re-send it a few times; a prompt that
-    is still lost after that is reported as undelivered instead of being waited on forever."""
+    leaving the prompt unsent in the input box. Submission is confirmed only by a positive
+    signal (a result, or a user entry or queued prompt in the transcript); while none shows up,
+    press Enter with backoff, only if the agent is ready for input and the box still holds our
+    text, and never while it is blocked on a dialog (the user decides there). When the text never
+    reached the box at all (ready for input, empty box, no signal), re-send the last prompt a few
+    times; a prompt that is still lost after that is reported as undelivered instead of being
+    waited on forever. Any other status only means waiting until the delays run out."""
     delays = submit_delays() if delays is None else delays
     attempts = resend_attempts() if attempts is None else attempts
+    if meta.get("last_prompt_path"):
+        prompt = last_prompt(meta) or prompt
     if attempts == 0:
         press_enter_until_started(meta, prompt, delays)
         return "submitted"
@@ -474,19 +529,26 @@ def ensure_submitted(meta, prompt, delays=None, attempts=None):
 
 
 def press_enter_until_started(meta, prompt, delays):
-    """True when the turn started or the outcome is out of our hands; False when every
+    """True when the turn started or the outcome is out of our hands (a dialog); False when every
     delay passed with no sign of the turn."""
     since = meta.get("last_prompt_at_ns", 0)
+    config_dir = meta.get("claude_config_dir") or os.environ.get("CLAUDE_CONFIG_DIR")
     for attempt, delay in enumerate(delays, 1):
         deadline = time.monotonic() + delay
         while time.monotonic() < deadline:
             time.sleep(min(SUBMIT_POLL, max(0.0, deadline - time.monotonic())) or 0.01)
             if turn_started(meta, since):
                 return True
+        if attempt == 1 and not transcript_path_for(meta.get("session_id"), config_dir):
+            log(f"{meta['id']}: transcript for session {meta.get('session_id')} not found under "
+                f"{config_dir or '~/.claude'}; submission is confirmed only by a result, so this may wait all delays")
+        status = agent_status(meta)
+        if status == "blocked":
+            return True
+        if not ready_for_input(status, exhausted=attempt == len(delays)):
+            continue
         if not prompt_pending(input_box(screen(meta, lines=SCREEN_LINES)), prompt):
             continue
-        if (agent_info(meta["id"]) or {}).get("agent_status") != "idle":
-            return True
         log(f"{meta['id']}: prompt still in the input box, pressing Enter ({attempt}/{len(delays)})")
         try:
             herdr("agent", "send-keys", meta["id"], "enter", timeout=15)
@@ -499,7 +561,6 @@ def press_enter_until_started(meta, prompt, delays):
 def prompt_lost(meta):
     if turn_started(meta, meta.get("last_prompt_at_ns", 0)):
         return False
-    if (agent_info(meta["id"]) or {}).get("agent_status") != "idle":
+    if not ready_for_input(agent_status(meta), exhausted=True):
         return False
-    box = input_box(screen(meta, lines=SCREEN_LINES))
-    return not box.strip().lstrip("❯>").strip()
+    return input_empty(meta)

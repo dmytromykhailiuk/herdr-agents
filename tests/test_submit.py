@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import stat
 import sys
 import time
@@ -7,6 +8,7 @@ import unittest
 from unittest import mock
 
 from _base import FAKES, LIB, IsolatedTestCase
+from _t1base import T1TestCase
 from test_cli import CliTestCase
 
 sys.path.insert(0, str(LIB))
@@ -14,6 +16,10 @@ sys.path.insert(0, str(LIB))
 from herdragent import spawn  # noqa: E402
 
 RULE = "─" * 60
+SESSION_START_RECORDS = [
+    {"type": "attachment", "attachment": {"type": "hook_success", "hookEvent": "SessionStart"}},
+    {"type": "attachment", "attachment": {"type": "hook_additional_context", "hookEvent": "SessionStart"}},
+]
 
 
 LOSING_HERDR = '''#!/usr/bin/env python3
@@ -97,6 +103,18 @@ class TranscriptTest(IsolatedTestCase):
 
     def test_missing_transcript(self):
         self.assertFalse(spawn.transcript_has_user_turn(self.meta(), 0))
+
+    def test_queued_prompt_counts_as_a_turn(self):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        for op, expected in (("enqueue", True), ("dequeue", True), ("remove", False)):
+            with self.subTest(op=op):
+                self.write("sid-1", [{"type": "queue-operation", "operation": op, "timestamp": ts}])
+                self.assertEqual(spawn.transcript_has_user_turn(self.meta(), time.time_ns() - 5 * 10**9), expected)
+
+    def test_session_start_records_are_not_a_turn(self):
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        self.write("sid-1", [dict(e, timestamp=ts) for e in SESSION_START_RECORDS])
+        self.assertFalse(spawn.transcript_has_user_turn(self.meta(), time.time_ns() - 5 * 10**9))
 
 
 class StuckPromptTest(CliTestCase):
@@ -252,12 +270,59 @@ class GuardTest(IsolatedTestCase):
         self.run_submit(attempts=1)
         self.assertGreaterEqual(len(prompt_calls(self.fake_calls())), 1)
 
+    def test_missing_transcript_is_logged_once_per_attempt(self):
+        self.empty_box_pane("working")
+        with mock.patch.object(spawn, "log") as log:
+            self.run_submit()
+        lines = [c.args[0] for c in log.call_args_list if "transcript" in c.args[0]]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("a-1", lines[0])
+        self.assertIn(str(self.claude_dir), lines[0])
+
+    def test_existing_transcript_is_not_logged(self):
+        self.empty_box_pane("working")
+        d = self.claude_dir / "projects" / "-x"
+        d.mkdir(parents=True)
+        (d / "sid.jsonl").write_text(json.dumps({"type": "assistant"}) + "\n", encoding="utf-8")
+        with mock.patch.object(spawn, "log") as log:
+            self.run_submit()
+        self.assertEqual([c for c in log.call_args_list if "transcript" in c.args[0]], [])
+
     def test_user_record_in_transcript_prevents_resend(self):
         self.empty_box_pane("idle")
         d = self.claude_dir / "projects" / "-x"
         d.mkdir(parents=True)
         ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
         (d / "sid.jsonl").write_text(json.dumps({"type": "user", "timestamp": ts}) + "\n", encoding="utf-8")
+        self.assertEqual(self.run_submit(attempts=2), "submitted")
+        self.assertEqual(prompt_calls(self.fake_calls()), [])
+
+    def test_done_or_unknown_agent_with_empty_box_is_resent(self):
+        for status in ("done", "unknown"):
+            with self.subTest(status=status):
+                self.fake_write({})
+                shutil.rmtree(self.claude_dir / "projects", ignore_errors=True)
+                self.empty_box_pane(status)
+                self.run_submit(attempts=1)
+                self.assertEqual(len(prompt_calls(self.fake_calls())), 1)
+
+    def test_done_agent_with_pending_prompt_gets_enter(self):
+        self.stuck_pane("done")
+        self.run_submit()
+        self.assertEqual(len(enter_calls(self.fake_calls())), 1)
+
+    def test_unknown_agent_gets_enter_only_after_the_delays(self):
+        self.stuck_pane("unknown")
+        with mock.patch.object(spawn, "log") as log:
+            self.run_submit()
+        self.assertEqual(len(enter_calls(self.fake_calls())), 1)
+        self.assertIn("pressing Enter (2/2)", " ".join(str(c) for c in log.call_args_list))
+
+    def test_fresh_result_md_counts_as_started(self):
+        self.empty_box_pane("idle")
+        d = self.agent_root / "a-1"
+        d.mkdir(parents=True)
+        (d / "result.md").write_text("answer", encoding="utf-8")
         self.assertEqual(self.run_submit(attempts=2), "submitted")
         self.assertEqual(prompt_calls(self.fake_calls()), [])
 
@@ -268,6 +333,87 @@ class GuardTest(IsolatedTestCase):
                 self.empty_box_pane(status)
                 self.assertEqual(self.run_submit(attempts=2), "submitted")
                 self.assertEqual(prompt_calls(self.fake_calls()), [])
+
+
+class DoneAfterStartTest(CliTestCase):
+    """The incident: SessionStart hooks leave herdr at `done`, the pasted prompt never reaches Claude."""
+
+    def setUp(self):
+        super().setUp()
+        self.henv = self.herdr_env(HERDR_AGENT_SUBMIT_DELAYS="0.3,0.3")
+
+    def pane(self):
+        return next(iter(self.fake_panes().values()))
+
+    def sent(self):
+        return [c[3] for c in prompt_calls(self.fake_calls())]
+
+    def test_a_lost_prompt_with_done_status_is_resent(self):
+        self.fake_set(status_after_start=[["done", None]], lose_prompts=1,
+                      transcript_on_lost_prompt=SESSION_START_RECORDS)
+        r = self.run_cli("spawn", "worker", "--prompt", "incident prompt", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        aid = r.stdout.strip()
+        self.assertIn(f"{aid}: prompt was lost, re-sending (1/2)", r.stderr)
+        self.assertEqual(self.sent(), ["incident prompt", "incident prompt"])
+        self.assertEqual(self.pane()["lost_prompts"], ["incident prompt"])
+        self.assertEqual(self.pane()["prompts"], 1)
+        meta = json.loads((self.agent_root / aid / "meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["last_prompt_path"], str(self.agent_root / aid / "last-prompt.md"))
+        self.assertEqual((self.agent_root / aid / "last-prompt.md").read_text(encoding="utf-8"), "incident prompt")
+
+    def test_a_lost_prompt_with_unknown_status_is_resent(self):
+        self.fake_set(status_after_start=[["unknown", None]], lose_prompts=1)
+        r = self.run_cli("spawn", "worker", "--prompt", "p", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("re-sending (1/2)", r.stderr)
+        self.assertEqual(self.sent(), ["p", "p"])
+
+    def test_b_normal_start_with_done_status_sends_once(self):
+        self.fake_set(status_after_start=[["done", None]])
+        r = self.run_cli("spawn", "worker", "--prompt", "fine", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("re-sending", r.stderr)
+        self.assertEqual(self.sent(), ["fine"])
+        self.assertEqual(enter_calls(self.fake_calls()), [])
+        self.assertEqual(self.pane()["prompts"], 1)
+
+    def test_c_queued_prompt_counts_as_delivered(self):
+        self.fake_set(status_after_start=[["done", None]], lose_prompts=1,
+                      transcript_on_lost_prompt=[{"type": "queue-operation", "operation": "enqueue",
+                                                  "content": "queued"}])
+        r = self.run_cli("spawn", "worker", "--prompt", "queued", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("re-sending", r.stderr)
+        self.assertEqual(self.sent(), ["queued"])
+
+    def test_working_without_a_signal_waits_and_is_not_resent(self):
+        self.fake_set(lose_prompts=1, status_after_lost_prompt=[["working", None]])
+        started = time.monotonic()
+        r = self.run_cli("spawn", "worker", "--prompt", "busy", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertGreaterEqual(time.monotonic() - started, 0.6)
+        self.assertNotIn("re-sending", r.stderr)
+        self.assertEqual(self.sent(), ["busy"])
+
+
+class InteractiveWatchdogTest(T1TestCase):
+    def test_d_watchdog_resends_the_last_prompt_after_send_then_notifies(self):
+        aid = self.spawn("research", "--kind", "research", prompt="first")
+        self.fake_set(lose_prompts=2, status_after_lost_prompt=[["working", 1.0], ["done", None]])
+        env = dict(self.henv, HERDR_AGENT_SUBMIT_DELAYS="0.3", HERDR_AGENT_PROMPT_WATCHDOG_S="2")
+        r = self.run_cli("send", aid, "--prompt", "second", "--wait", "--timeout", "7", env=env)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        calls = self.fake_calls()
+        prompts = [c for c in calls if c[:2] == ["agent", "prompt"]]
+        self.assertEqual([c[3] for c in prompts], ["first", "second", "second"])
+        self.assertEqual(r.stderr.count(f"{aid}: prompt was lost after start, re-sending"), 1)
+        self.assertIn("did not start a turn either", r.stderr)
+        resend_at = max(i for i, c in enumerate(calls) if c[:2] == ["agent", "prompt"])
+        self.assertTrue(any(c[:2] == ["notification", "show"] for c in calls[resend_at:]), calls[resend_at:])
+        self.assertEqual((self.agent_root / aid / "prompt.md").read_text(encoding="utf-8"), "first")
+        self.assertEqual((self.agent_root / aid / "last-prompt.md").read_text(encoding="utf-8"), "second")
+        self.assertEqual(self.meta(aid)["watchdog_resent_at_ns"], self.meta(aid)["last_prompt_at_ns"])
 
 
 class FakeIdsTest(CliTestCase):

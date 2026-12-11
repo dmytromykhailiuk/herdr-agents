@@ -57,6 +57,37 @@ class AgentDefinitionsTest(unittest.TestCase):
                 for status in policy.done_statuses(kind):
                     self.assertRegex(body, rf"--status [^\n]*\b{status}\b")
 
+    def test_task_autonomy_section_in_every_asking_orchestrator(self):
+        for name, kind in policy.AGENT_KINDS.items():
+            with self.subTest(agent=name):
+                body = (AGENTS / f"{name}.md").read_text(encoding="utf-8")
+                if "AskUserQuestion" not in body:
+                    continue
+                self.assertEqual(body.count("\n## Task autonomy\n"), 1)
+                section = body[body.index("\n## Task autonomy\n"):]
+                self.assertIn("`Task autonomy (auto)`", section)
+                self.assertIn("`Task autonomy (full-auto)`", section)
+                self.assertIn("(`interactive`) follow this file exactly as written", section)
+                self.assertIn("exit 3", section.lower())
+                self.assertIn("In auto modes the agent-worktree hooks deny or answer the prompts they can", body)
+
+    def test_task_autonomy_matches_kind_rules(self):
+        cases = {
+            "planner-orchestrator": ("Approved by: planner (full-auto)", "Critic", "## Open questions"),
+            "design-orchestrator": ("done --status approved", "readonly"),
+            "verify-orchestrator": ("**without** `--max-failed`", "full-auto: attempt", "UNVERIFIED",
+                                    "Never allow it yourself", "browser QA downgraded: no saved auth (autonomy)"),
+            "implementer-orchestrator": ("`needs_plan` at once", "`failed`", "agent-report note assumption"),
+            "test-strategy-orchestrator": ("propose a setup task",),
+            "reproducer-orchestrator": ("`cannot_reproduce`",),
+        }
+        for name, needles in cases.items():
+            with self.subTest(agent=name):
+                body = (AGENTS / f"{name}.md").read_text(encoding="utf-8")
+                section = body[body.index("\n## Task autonomy\n"):]
+                for needle in needles:
+                    self.assertIn(needle, section)
+
     def test_launches_only_allowed_kinds(self):
         for name, kind in policy.AGENT_KINDS.items():
             with self.subTest(agent=name):

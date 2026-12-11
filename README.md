@@ -337,6 +337,8 @@ no user entry, the CLI re-sends the prompt (`<id>: prompt was lost, re-sending (
 hint `re-send with herdr-agent send <id> --prompt-file <file>` (`<agent dir>/prompt.md` for spawn, `<agent dir>/undelivered-prompt.md`
 for a lost `send` prompt); the tab is kept.
 
+Since 0.6.0 a turn counts as started only on a positive signal: a user entry (not meta) or a queued prompt (`queue-operation`) in the transcript after the prompt, or a newer result. herdr's `idle` and `done` both mean "ready for input" (`unknown` too once the submit delays run out), so an agent that shows `done` after its SessionStart hooks is no longer taken as busy. Every prompt sent (`spawn`, `send`, automatic `continue`) is saved as `<agent dir>/last-prompt.md` and re-sends use it. An interactive `wait` also watches for a prompt lost after the start: when the agent is ready for input with an empty box and no signal `HERDR_AGENT_PROMPT_WATCHDOG_S` seconds (default 60) after the prompt, it re-sends the last prompt once (`prompt was lost after start, re-sending`) and notifies the user if that does not start a turn either. A `blocked` agent is left alone.
+
 ### agent-worktree integration (0.5.2)
 
 When the `agent-worktree` plugin has an active task for the root session, herdr-agents reads its state file (read-only) and adapts three things:
@@ -346,6 +348,16 @@ When the `agent-worktree` plugin has an active task for the root session, herdr-
 - **`list --json`** rows carry `cwd` (realpath) and `root_session_id`, which agent-worktree uses to find agents still running in a worktree.
 
 The state directory is `${AGENT_WORKTREE_STATE_DIR:-${XDG_STATE_HOME:-~/.local/state}/agent-worktree}`. A missing, corrupt or `finished` state means no task, and then nothing changes. Orchestrators may also run the read-only `agent-worktree status|map|list`, taken from the installed plugin in the Claude plugin cache.
+
+### agent-worktree auto modes (0.6.0)
+
+[agent-worktree](https://github.com/dmytromykhailiuk/agent-worktree#autonomy-modes) can start a task in `auto` or `full-auto` mode so the agents ask the user as little as possible (in `full-auto` the Planner also approves its own plan). agent-worktree owns the mode, its stop list and the permission hooks; herdr-agents reads the `autonomy` field of the task's state file (read-only, root session: `HERDR_ROOT_SESSION_ID`, then the hook payload's `session_id`, then `CLAUDE_CODE_SESSION_ID`) and adapts the orchestrators:
+
+- **Task autonomy context.** Orchestrators and the main session get a block that starts with `Task autonomy (<mode>)`: the rules of their kind, which override the asking and approval steps of their prompt. The main session gets it after the context budget, so it is never cut. Each `agents/*.md` file has a `## Task autonomy` section that defers to it, and the orchestrator skill has an `## Auto modes` section for main (run Triage → Planner → Implementer → Verify without questions, end with a **Needs you** summary).
+- **`pre-ask` hook.** A new PreToolUse hook (`^AskUserQuestion$`, `herdr-agent hook pre-ask`) denies AskUserQuestion to the kinds that may not ask: implementer, critic, test-strategy and test-review in both modes, and design and verify in `full-auto`. Triage, research, reproducer, planner, review and main may still ask (about an unclear task; the planner and design also for approval in `auto`, verify for escalation after the attempt cap). Manual installs re-run `herdr-agent setup`.
+- **agent-report guard fix.** The Bash guard resolves `<config>/plugins/{cache,marketplaces}/agent-report` with `realpath` before comparing, so `agent-report note decision` works from orchestrators when the `plugins` directory is a symlink.
+
+In `interactive` mode (the default, or without agent-worktree) the context and every prompt step are unchanged.
 
 ## Configuration
 
@@ -368,6 +380,7 @@ The state directory is `${AGENT_WORKTREE_STATE_DIR:-${XDG_STATE_HOME:-~/.local/s
 | `HERDR_AGENT_PROMPT_RE` | unset | Extra regex (`re.search` on the stripped last line) that marks a line as a shell prompt, for themes the built-in detection misses (it already knows `➜`, `❯`, `λ`, oh-my-zsh robbyrussell and lines ending in a prompt character). Used when waiting for a new tab's shell before starting an agent and when restoring panes. An invalid regex is logged once and ignored. |
 | `HERDR_AGENT_SUBMIT_DELAYS` | `2,3,5,8,12` | Seconds between checks that a typed prompt was submitted. |
 | `HERDR_AGENT_RESEND_ATTEMPTS` | `2` | How many times a lost prompt (idle agent, empty input box, no user entry in the transcript) is re-sent; `0` turns re-sending off. |
+| `HERDR_AGENT_PROMPT_WATCHDOG_S` | `60` | Seconds after a prompt before an interactive `wait` re-sends it once when the agent is ready for input, its input box is empty and no turn started. |
 | `HERDR_AGENT_RESULT_SETTLE_S` | `5` | Settle window in seconds before a result is accepted after background tasks or queued task notifications; non-numeric, `nan` and `inf` values are ignored, negatives count as `0`. |
 | `HERDR_REVIEW_EXPOSE` | `auto` | Default of `review serve --expose`: `auto`, `tailscale-serve`, `tailnet-ip`, `off`. |
 | `HERDR_REVIEW_IDLE_TIMEOUT` | `86400` | Default of `review serve --idle-timeout` (seconds without requests). |

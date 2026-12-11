@@ -300,6 +300,30 @@ paths, not a dump of everything.
   and `artifacts`; in plan mode only the read-only roles, the Planner and Research orchestrators and read-only
   subcommands are auto-allowed, with full option names and no extra claude args after `--`.
 
+## Task autonomy (agent-worktree auto modes)
+
+An agent-worktree task can start in `auto` or `full-auto` mode (`/agent-worktree:start-task auto|full-auto ...`;
+see the agent-worktree plugin's README for the mode itself, its stop list and its permission hooks). herdr-agents
+only reads the `autonomy` field of the task's state file for the root session (`HERDR_ROOT_SESSION_ID`, then the
+hook payload's `session_id`, then `CLAUDE_CODE_SESSION_ID`); a missing, unknown, `finished` or unreadable state
+means `interactive`, and then nothing below happens.
+
+- **Context.** The SessionStart hook appends a block that starts with `Task autonomy (<mode>)` to the context of
+  every orchestrator and of the main session: the rules of that kind (who may still ask, what to decide instead,
+  the default for exit 3). For the main session it is added after the context budget, so it is never cut.
+  Each orchestrator file has a `## Task autonomy` section that defers to this block.
+- **Who may ask.** `auto`: triage, research, reproducer, planner (also the plan approval), design (mockup
+  approval), verify (escalation after the attempt cap), review and main. `full-auto`: triage, research,
+  reproducer, planner, review and main. For the other kinds the `pre-ask` PreToolUse hook (`^AskUserQuestion$`)
+  denies AskUserQuestion with `auto mode: decide yourself (see the Task autonomy block for the default) and record
+  it with agent-report note decision`. It stays silent for main, the allowed kinds, `interactive` and read errors.
+- **Plan approval.** In `full-auto` the Planner approves its own plan (`Approved by: planner (full-auto)` as the
+  first line of `## Context`) and Design its own mockups; in `auto` the user still approves both.
+- **Exit 3** in a kind that may not ask: say which tab waits for the user, list it under Needs you and `wait` again.
+- **agent-report guard.** The Bash guard accepts `agent-report` when its realpath lies under the realpath of
+  `<config>/plugins/cache/agent-report` or `<config>/plugins/marketplaces/agent-report`, so a `plugins` directory
+  that is a symlink no longer blocks `agent-report note decision` from orchestrators.
+
 ## Restore after a Herdr restart
 
 Agents and main Claude sessions started with extra flags or a `CLAUDE_CONFIG_DIR` are recorded at launch. After a
@@ -331,3 +355,11 @@ hooks, permission rules and the Herdr restore plugin (`--only hook,perms,bin,her
   `send` re-send it (`HERDR_AGENT_RESEND_ATTEMPTS`, default 2, `0` disables). If it is still undelivered the status is
   `error` (exit 1) with the hint to run `$HA send <id> --prompt-file <file>` (`<agent dir>/prompt.md`, or
   `undelivered-prompt.md` for a lost `send` prompt) and the tab is kept: re-send it, never start the agent again.
+- Turn start is confirmed only by a positive signal: a user entry (not meta) or a queued prompt in the transcript
+  after the prompt, or a newer result. herdr's `idle` and `done` both mean "ready for input" (`unknown` too once
+  the submit delays run out); any other status only means waiting. Every prompt sent (`spawn`, `send`, the
+  automatic `continue`) is saved as `<agent dir>/last-prompt.md`, and re-sends use that last prompt.
+- A prompt lost after the start (an interactive agent ready for input, an empty box and no signal
+  `HERDR_AGENT_PROMPT_WATCHDOG_S` seconds after the prompt, default 60): `wait` re-sends the last prompt once
+  (`prompt was lost after start, re-sending`) and notifies the user when that does not start a turn either. A
+  `blocked` agent is left alone.

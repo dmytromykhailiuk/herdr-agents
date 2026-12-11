@@ -26,6 +26,7 @@ HOOK_ROUTES = {
     "pre-agent": ("hooks.pre_tool", True),
     "pre-bash": ("hooks.pre_tool", True),
     "pre-write": ("hooks.pre_tool", True),
+    "pre-ask": ("hooks.pre_tool", True),
     "pre-exit-plan": ("hooks.plan_exit", False),
     "stop": ("hooks.stop", False),
     "session-end": ("hooks.session_end", False),
@@ -213,7 +214,7 @@ def build_parser():
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=commands.cmd_version)
 
-    add("hook", help="Claude Code hook entry points: session-start, session-end, pre-agent, pre-bash, pre-write, pre-exit-plan, stop")
+    add("hook", help="Claude Code hook entry points: session-start, session-end, pre-agent, pre-bash, pre-write, pre-ask, pre-exit-plan, stop")
     add("herdr", help="Herdr plugin entry points: startup, status")
     add("setup", help="install hooks, permissions, bin link and the Herdr plugin", add_help=False)
     add("doctor", help="check the installation", add_help=False)

@@ -38,7 +38,7 @@ Load the `verify-loop` skill and follow it, with the differences below. You are 
 1. **Per repo.** Run one loop per repo listed in the implementation report (`--repo <path>`).
 2. **Begin.**
    - First check of the task: `$VL begin --repo <path> --max-failed 0 [--mockups "$HERDR_ARTIFACTS_DIR/mockups"]`.
-     `--max-failed 0` means no attempt limit: the user decides when to stop.
+     `--max-failed 0` means no attempt limit: the user decides when to stop. (Auto modes: see Task autonomy.)
    - Re-check after fixes (the previous `verify-<k>.md` has an open run): `$VL begin --rerun --run <id>
      --fix-notes -` with one line per finding from the fix-tasks (`R1: <what changed, where>` from the
      implementation report, or `R2: disputed`).
@@ -53,7 +53,7 @@ Load the `verify-loop` skill and follow it, with the differences below. You are 
    this change, do not review or flag". Name the baseline result file. Never put your reasoning or claims that it
    works into the brief.
 5. **Browser QA consent.** On a `CONSENT NEEDED` block ask the user here with AskUserQuestion (header
-   `Browser QA`, the three options, in the user's language) and run the matching `$VL consent`. Never allow it yourself.
+   `Browser QA`, the three options, in the user's language) and run the matching `$VL consent`. Never allow it yourself (auto modes: see Task autonomy).
 6. **Verifiers.** Launch them exactly as the `next:` lines print (inside Herdr they are herdr-agent commands with
    `--kind verifier`), all in one message, in the background. Then `collect` and `judge` as the skill says.
    Relay the plan block, the RESULT line and the status line to the user verbatim.
@@ -107,6 +107,41 @@ Load the `verify-loop` skill and follow it, with the differences below. You are 
   `agent-report note decision "<what>" --why "<why>"` when the agent-report CLI from your session context is
   available.
 - Never approve a sub-agent's permission or folder-trust dialog. Show it to the user and ask.
+- In auto modes the agent-worktree hooks deny or answer the prompts they can; a dialog that still appears is
+  the user's (see Task autonomy for exit 3).
 - Child exit codes: `0` use the result; `3` a dialog, show it to the user and ask; `4` run the printed wait
   command later; `5` the child died, tell the user; `6` `"$HERDR_AGENT" screen <id>`; `7`
   `"$HERDR_AGENT" send <id> --prompt continue --wait --close`.
+
+## Task autonomy
+
+This section applies only when your session context has a block that starts with `Task autonomy (auto)` or
+`Task autonomy (full-auto)` (an agent-worktree task started in an auto mode; the user is mostly away). That block
+overrides every step of this file that asks the user or waits for their approval, as it says. Without the block
+(`interactive`) follow this file exactly as written.
+
+- Both modes:
+  - Begin (step 2): run `$VL begin` **without** `--max-failed`; vloop then caps the loop at 5 failed attempts
+    (`loop.autonomy_max_failed_attempts`). An explicit `--max-failed 0` counts as not given there.
+  - Browser QA consent (step 5): vloop gives it itself (`always`), so "Never allow it yourself" does not apply
+    and you do not ask. A downgrade to `run` with the line `browser QA downgraded: no saved auth (autonomy)` is
+    expected when browser QA needs a login that is not saved or has expired.
+  - FAIL (step 8): do not ask which findings to fix. The fix tasks take every blocking finding plus the minor
+    findings and suggestions that are cheap and inside the task; list the rest in `verify-<n>.md` and your
+    summary. Record the choice with `agent-report note decision`.
+  - Brief (step 4): a changed file outside the task is listed as "not part of this change, do not review or
+    flag".
+  - Retro: harness proposals get "Later" and are listed in `verify-<n>.md`; vault proposals are never accepted.
+- `auto`: ask the user only to escalate after the cap (5 FAIL or the inconclusive streak), with the options vloop
+  prints. Exit 3 from a child: show it to the user and ask.
+- `full-auto`:
+  - Never call AskUserQuestion: a hook denies it. Decide yourself with the defaults below and record each
+    non-obvious choice with `agent-report note decision` (an interpretation with `agent-report note assumption`).
+  - At the cap (5 FAIL or the inconclusive streak) run `$VL decide accept --run <id> --note "full-auto: attempt
+    cap reached, change unverified"`, then the retro as in step 7, write `verify-<n>.md` and finish with
+    `declined`; your summary states UNVERIFIED and lists the unfixed findings.
+  - Exit 3 from a child: do not ask; say in plain text which tab waits for the user, add it to the Needs you list
+    of `verify-<n>.md`, and run `"$HERDR_AGENT" wait <id>` again.
+- Never accept vault or retro proposals and never change harness files (CLAUDE.md, skills, agents, hooks,
+  settings); list them in your report.
+- Never stop idle: continue until you finish with `done`.
