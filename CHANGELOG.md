@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 - 2026-12-19
+
+Integration stays 3.
+
+- `switch-profile`: a relaunched agent that is idle because its last turn ended on a Claude Code API error (for example a rate limit; detected like `wait` does, from the transcript after `last_prompt_at_ns`) now gets the `working` prompt and continues its task instead of the idle "do not continue on your own" prompt. Agents without an API error get the same prompt as before.
+
 ## 0.6.1 - 2026-12-18
 
 Integration stays 3.

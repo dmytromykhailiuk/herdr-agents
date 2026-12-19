@@ -228,6 +228,47 @@ class SwitchProfileTest(SwitchCase):
         self.assertEqual(r.json()["switched"][0]["state"], "idle")
         self.assertEqual(self.prompts_since(n, aid), [results.SWITCH_PROMPTS["idle"].format(target="personal")])
 
+    def append_transcript_entry(self, aid, api_error):
+        meta = self.meta(aid)
+        path = results.transcript_path_for(meta["session_id"], meta.get("claude_config_dir"))
+        entry = {"type": "assistant", "timestamp": "2099-01-01T00:00:00.000Z",
+                 "message": {"role": "assistant", "model": "<synthetic>" if api_error else "fake",
+                             "content": [{"type": "text",
+                                          "text": "API Error: 529 overloaded" if api_error else "RESULT: ok"}]}}
+        if api_error:
+            entry["isApiErrorMessage"] = True
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+    def test_idle_agent_that_ended_on_api_error_gets_working_prompt(self):
+        aid = self.spawn("worker")
+        (self.agent_root / aid / "result.json").unlink()
+        self.append_transcript_entry(aid, api_error=True)
+        n = len(self.calls())
+        r = self.switch("")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.json()["switched"][0]["state"], "idle")
+        self.assertEqual(self.prompts_since(n, aid), [results.SWITCH_PROMPTS["working"].format(target="personal")])
+
+    def test_idle_agent_without_api_error_keeps_idle_prompt(self):
+        aid = self.spawn("worker")
+        (self.agent_root / aid / "result.json").unlink()
+        self.append_transcript_entry(aid, api_error=False)
+        n = len(self.calls())
+        r = self.switch("")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.prompts_since(n, aid), [results.SWITCH_PROMPTS["idle"].format(target="personal")])
+
+    def test_finished_agent_with_api_error_in_transcript_gets_no_prompt(self):
+        aid = self.spawn("worker")
+        self.append_transcript_entry(aid, api_error=True)
+        n = len(self.calls())
+        r = self.switch("")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.json()["switched"][0]["state"], "finished")
+        self.assertEqual(self.prompts_since(n, aid), [])
+
     def test_plain_finished_agent_gets_no_working_prompt(self):
         aid = self.spawn("worker")
         n = len(self.calls())

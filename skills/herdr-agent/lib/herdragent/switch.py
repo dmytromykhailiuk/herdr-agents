@@ -10,8 +10,8 @@ import time
 from . import core, launches, restore, sessions
 from .core import EXIT_ERR, EXIT_OK, EXIT_USAGE
 from .herdr import HerdrError, agent_info, process_info
-from .results import (SWITCH_PROMPTS, clear_switching, fresh_done, iter_metas, read_result, update_meta,
-                      write_switching)
+from .results import (SWITCH_PROMPTS, api_error_check, clear_switching, fresh_done, iter_metas, read_result,
+                      update_meta, write_switching)
 from .spawn import send_prompt
 from .trust import is_trusted
 
@@ -145,8 +145,9 @@ def finished(meta, state):
 
 
 def prompt_key(meta, state):
-    if state == "idle" and not meta.get("interactive") and lost_background(meta):
-        return "working"
+    if state == "idle" and not meta.get("interactive"):
+        if lost_background(meta) or api_error_check(meta, meta.get("last_prompt_at_ns") or 0, ""):
+            return "working"
     return state
 
 
