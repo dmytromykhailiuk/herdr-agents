@@ -27,6 +27,20 @@ API_ERROR_PREFIX = "API Error:"
 CONTINUE_PROMPT = ("continue (your previous turn was cut off by an API error: pick up where you "
                    "stopped and finish with your final report)")
 
+SWITCH_FILE = "switching.json"
+SWITCH_STALE_S = 600
+SWITCH_PROMPTS = {
+    "working": ("The session was relaunched on another Claude profile ({target}). Your in-flight turn and "
+                "background jobs were lost. Continue the task from where you stopped and finish with the full "
+                "final report your task asks for; for live sub-agents listed in the session context, run "
+                "herdr-agent wait <id> again."),
+    "blocked": ("The session was relaunched on another Claude profile ({target}). Your pending question or "
+                "dialog was lost; ask it again and wait for the answer."),
+    "idle": ("The session was relaunched on another Claude profile ({target}). Do not continue on your own: if "
+             "you were waiting for the user, keep waiting; run herdr-agent wait <id> again in the background for "
+             "live sub-agents listed in the session context."),
+}
+
 
 def cli_ref():
     return shlex.quote(core.CLI_PATH) if core.CLI_PATH else "herdr-agent"
@@ -49,6 +63,76 @@ def save_meta(meta):
     meta["updated_at"] = time.time()
     core.atomic_write(os.path.join(agent_dir(meta["id"]), "meta.json"),
                       json.dumps(meta, indent=2, ensure_ascii=False))
+
+
+def update_meta(agent_id, base=None, **fields):
+    """Merge fields into the meta.json on disk, keeping every key other writers set since it was
+    read (a relaunch rewrites pane_id and claude_config_dir under a waiting parent). Without a
+    readable meta.json, base (when given) is written instead; otherwise nothing is written."""
+    path = os.path.join(agent_dir(agent_id), "meta.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            meta = json.load(f)
+        if not isinstance(meta, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        if base is None:
+            return None
+        meta = dict(base)
+    meta.update(fields)
+    meta["id"] = agent_id
+    meta["updated_at"] = time.time()
+    core.atomic_write(path, json.dumps(meta, indent=2, ensure_ascii=False))
+    return meta
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OverflowError, ValueError):
+        return True
+    return True
+
+
+def switch_marker_path(agent_id):
+    return os.path.join(agent_dir(agent_id), SWITCH_FILE)
+
+
+def write_switching(agent_id, target_config_dir):
+    core.atomic_write(switch_marker_path(agent_id), json.dumps({
+        "target_config_dir": target_config_dir or "",
+        "started_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "by_pid": os.getpid(),
+    }, indent=2))
+
+
+def clear_switching(agent_id):
+    try:
+        os.unlink(switch_marker_path(agent_id))
+    except FileNotFoundError:
+        pass
+
+
+def switching(agent_id):
+    """True while `switch-profile` relaunches the agent: its marker is younger than SWITCH_STALE_S
+    and the switching process is alive. The agent then counts as alive even with no Herdr agent."""
+    if not agent_id:
+        return False
+    try:
+        with open(switch_marker_path(agent_id), encoding="utf-8") as f:
+            doc = json.load(f)
+        started = dt.datetime.fromisoformat(str(doc["started_at"]).replace("Z", "+00:00"))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=dt.timezone.utc)
+    age = time.time() - started.timestamp()
+    if age > SWITCH_STALE_S:
+        return False
+    pid = doc.get("by_pid")
+    return not (isinstance(pid, int) and pid > 0 and not _pid_alive(pid))
 
 
 def iter_metas():
@@ -114,6 +198,15 @@ def transcript_path_for(sid, config_dir=None):
     base = os.path.expanduser(config_dir) if config_dir else os.path.join(str(core.home()), ".claude")
     paths = sorted(glob.glob(os.path.join(glob.escape(base), "projects", "*", f"{sid}.jsonl")))
     return paths[0] if paths else None
+
+
+def meta_config_dir(meta):
+    """The agent's CLAUDE_CONFIG_DIR: "" in meta means the default profile; only a meta without the
+    key (written before it was recorded) falls back to the caller's environment."""
+    value = meta.get("claude_config_dir")
+    if value is None:
+        return os.environ.get("CLAUDE_CONFIG_DIR") or ""
+    return value
 
 
 def meta_transcript_path(meta):

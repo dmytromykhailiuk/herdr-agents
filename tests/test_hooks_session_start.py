@@ -413,6 +413,91 @@ class SessionStartAutonomyTest(IsolatedTestCase):
         no_root.pop("HERDR_ROOT_SESSION_ID")
         self.assertNotIn("Task autonomy", self.start(no_root, "child-own"))
 
+class SessionStartResumeChildrenTest(IsolatedTestCase):
+    ROOT = "root-sid-1"
+
+    def add_agent(self, aid, role="explore", status="working", parent=None, root=None, **extra):
+        d = self.agent_root / aid
+        d.mkdir(parents=True, exist_ok=True)
+        meta = {"id": aid, "role": role, "status": status, "parent_agent_id": parent,
+                "root_session_id": root or self.ROOT}
+        meta.update(extra)
+        (d / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    def resume(self, env, sid=None, source="resume", **payload):
+        data = {"session_id": sid or self.ROOT, "source": source, "cwd": str(self.root)}
+        data.update(payload)
+        r = self.run_hook("session-start", data, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def main_env(self, **extra):
+        return self.herdr_env(HERDR_AGENTS_RECORD="off", **extra)
+
+    def spawn_env(self, aid="planner-abc123", **extra):
+        return self.main_env(HERDR_AGENT_DEPTH="1", HERDR_AGENT_ID=aid, HERDR_ROOT_SESSION_ID=self.ROOT, **extra)
+
+    def context(self, out):
+        hso = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(hso["hookEventName"], "SessionStart")
+        return hso["additionalContext"]
+
+    def test_main_lists_live_direct_children(self):
+        self.add_agent("explore-aaa111", "explore", "working")
+        self.add_agent("planner-bbb222", "planner", "blocked")
+        self.add_agent("nested-ccc333", "explore", "working", parent="planner-bbb222")
+        self.add_agent("other-ddd444", "explore", "working", root="another-root")
+        text = self.context(self.resume(self.main_env()))
+        self.assertEqual(
+            text,
+            "Live sub-agents of this session (their background waits ended with the previous process): "
+            "explore-aaa111 (explore, working), planner-bbb222 (planner, blocked); "
+            f'run "{CLI} wait <id>" in the background to collect each result.')
+
+    def test_spawn_lists_own_children_only(self):
+        self.add_agent("planner-abc123", "planner", "working")
+        self.add_agent("explore-eee555", "explore", "working", parent="planner-abc123")
+        self.add_agent("explore-fff666", "explore", "working", parent="someone-else")
+        self.add_agent("explore-ggg777", "explore", "working")
+        text = self.context(self.resume(self.spawn_env(), sid="spawn-own-sid"))
+        self.assertIn("explore-eee555 (explore, working)", text)
+        for other in ("explore-fff666", "explore-ggg777", "planner-abc123 ("):
+            self.assertNotIn(other, text)
+
+    def test_finished_children_are_not_shown(self):
+        for i, status in enumerate(("done", "dead", "error", "closed", "no_result")):
+            self.add_agent(f"explore-fin{i}", "explore", status)
+        self.add_agent("explore-shut1", "explore", "working", closed=True)
+        self.assertEqual(self.resume(self.main_env()), "")
+        self.add_agent("explore-live1", "explore", "timeout")
+        text = self.context(self.resume(self.main_env()))
+        self.assertIn("explore-live1 (explore, timeout)", text)
+        self.assertNotIn("explore-fin", text)
+        self.assertNotIn("explore-shut1", text)
+
+    def test_resume_without_children_prints_nothing(self):
+        self.add_agent("explore-other1", "explore", "working", root="another-root")
+        for env, sid in ((self.main_env(), self.ROOT), (self.spawn_env(), "spawn-own-sid"),
+                         (self.main_env(CLAUDE_ORCHESTRATOR="off"), self.ROOT)):
+            self.assertEqual(self.resume(env, sid=sid), "")
+
+    def test_other_sources_do_not_change(self):
+        self.add_agent("explore-aaa111", "explore", "working")
+        for source in ("startup", "clear", "compact"):
+            with self.subTest(source=source):
+                text = self.context(self.resume(self.main_env(), source=source))
+                self.assertIn("# Herdr sub-agents", text)
+                self.assertNotIn("Live sub-agents of this session", text)
+
+    def test_not_for_subagents_sdk_or_outside_herdr(self):
+        self.add_agent("explore-aaa111", "explore", "working")
+        self.assertEqual(self.resume(self.main_env(), agent_id="a1"), "")
+        self.assertEqual(self.resume(self.main_env(), agent_type="Explore"), "")
+        self.assertEqual(self.resume(self.main_env(CLAUDE_CODE_ENTRYPOINT="sdk-py")), "")
+        self.assertEqual(self.resume(self.make_env(HERDR_AGENTS_RECORD="off")), "")
+        self.assertEqual(self.resume(self.main_env(HERDR_AGENTS="off")), "")
+
+
 class SessionEndCascadeTest(unittest.TestCase):
     def setUp(self):
         from unittest import mock

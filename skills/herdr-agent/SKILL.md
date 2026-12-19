@@ -259,6 +259,15 @@ gone; `--artifacts` removes session directories
 and artifacts).
 `$HA close <id>` also closes the agent's descendants, deepest first.
 
+## Profile switch
+
+`herdr-agent switch-profile --root <sid> --config-dir <dir> [--target-name <name>] [--check] [--json]` is run by
+claude-profiles' `/switch-profile` worker, never by an agent. It relaunches every live agent of the root session's tree,
+deepest first, on another Claude profile with the same session id (exit 0 fine, 1 some failed, 2 usage, 3 refused:
+an untrusted cwd in the target profile or another switch running). If you were relaunched this way you get one prompt
+saying so: follow it, and run `$HA wait <id>` again in the background for the live sub-agents listed in your session
+context. While an agent is being switched (`<agent dir>/switching.json`), `wait` keeps waiting instead of returning exit 5.
+
 ## Writing the prompt
 
 The agent sees nothing from this conversation. Give it the goal, absolute paths,

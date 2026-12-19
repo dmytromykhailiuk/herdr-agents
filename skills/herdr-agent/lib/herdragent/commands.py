@@ -9,7 +9,7 @@ from . import INTEGRATION, __version__, artifacts, core, policy, sessions
 from .core import EXIT_BLOCKED, EXIT_ERR, EXIT_NORESULT, EXIT_OK, EXIT_USAGE, die, log
 from .herdr import HerdrError, agent_info, herdr, on_socket, pane_exists, screen
 from .results import (DONE_FILE, STATUS_EXIT, agent_dir, cli_ref, emit, iter_metas, load_meta, read_done,
-                      read_result, save_meta)
+                      read_result, switching, update_meta)
 from .spawn import do_spawn, launches_call, read_prompt, require_herdr, send_prompt
 from .waiting import close_agent, close_orphans, close_tree, finish, wait_any
 
@@ -68,8 +68,10 @@ def cmd_keys(args):
         state = (info or {}).get("agent_status")
         if state != "blocked":
             break
-    meta["status"] = "working" if state == "working" else (state or "dead")
-    save_meta(meta)
+    if state is None and switching(meta["id"]):
+        log(f"{meta['id']}: sent {' '.join(args.keys)}; the agent is being relaunched on another Claude profile")
+        return EXIT_OK
+    update_meta(meta["id"], base=meta, status="working" if state == "working" else (state or "dead"))
     log(f"{meta['id']}: sent {' '.join(args.keys)}; now {state or 'gone'}")
     if state == "blocked":
         log(f"still blocked (another dialog?); inspect with `{cli_ref()} screen {meta['id']}`")
@@ -204,6 +206,9 @@ def cmd_gc(args):
     for name, meta in iter_metas():
         d = os.path.join(str(core.agent_root()), name)
         mtime = os.path.getmtime(d)
+        if switching(name):
+            print(f"keep {name} (being relaunched on another Claude profile)")
+            continue
         if meta is None:
             if mtime < cutoff:
                 print(f"remove {name} (no meta)")

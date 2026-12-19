@@ -14,7 +14,8 @@ from . import artifacts, core, policy, roles, worktree
 from .core import EXIT_BLOCKED, EXIT_USAGE, die, log
 from .herdr import (HerdrError, agent_info, herdr, pane_tab, screen, start_watchdog, tab_focused,
                     wait_shell_ready)
-from .results import agent_dir, cli_ref, read_result, save_meta, transcript_path_for
+from .results import (agent_dir, cli_ref, meta_config_dir, read_result, save_meta, switching, transcript_path_for,
+                      update_meta)
 from .roles import sanitize_role
 from .sessions import current_socket
 from .trust import claude_invocation, ensure_trusted
@@ -302,39 +303,41 @@ def do_spawn(args, prompt):
     stop_watchdog.set()
     launches_call("record_spawn", meta, claude_args, tab_env, session_env=os.environ)
     launches_call("refresh_pointer")
+    save_meta(meta)
 
     return send_prompt(meta, prompt)
+
+
+def store_meta(meta, **fields):
+    meta.update(fields)
+    update_meta(meta["id"], base=meta, **fields)
 
 
 def send_prompt(meta, prompt):
     info = agent_info(meta["id"])
     if info is None:
-        meta["status"] = "dead"
-        save_meta(meta)
+        if switching(meta["id"]):
+            return meta, "busy", {"hint": f"{meta['id']} is being relaunched on another Claude profile; "
+                                          f"retry when the switch ends"}
+        store_meta(meta, status="dead")
         return meta, "dead", {"screen": screen(meta)}
     if info.get("agent_status") == "blocked":
         return meta, "blocked", {"screen": screen(meta)}
     if info.get("agent_status") == "working":
         return meta, "busy", {"hint": f"agent is mid-turn; run `{cli_ref()} wait {meta['id']}` first"}
-    meta["last_prompt_path"] = save_last_prompt(meta, prompt)
-    meta["last_prompt_at_ns"] = time.time_ns()
-    meta["prompts"] = meta.get("prompts", 0) + 1
-    meta["status"] = "working"
-    save_meta(meta)
+    store_meta(meta, last_prompt_path=save_last_prompt(meta, prompt), last_prompt_at_ns=time.time_ns(),
+               prompts=meta.get("prompts", 0) + 1, status="working")
     try:
         herdr("agent", "prompt", meta["id"], prompt, timeout=60)
     except HerdrError as e:
         if e.code == "agent_blocked":
-            meta["status"] = "blocked"
-            save_meta(meta)
+            store_meta(meta, status="blocked")
             return meta, "blocked", {"screen": screen(meta)}
-        meta.update(status="error", error=str(e))
-        save_meta(meta)
+        store_meta(meta, status="error", error=str(e))
         return meta, "error", {"error": str(e), "hint":
                 f"delivery is uncertain: inspect with `{cli_ref()} screen {meta['id']}` before re-sending"}
     if ensure_submitted(meta, prompt) == "undelivered":
-        meta.update(status="error", error="prompt was not delivered")
-        save_meta(meta)
+        store_meta(meta, status="error", error="prompt was not delivered")
         return meta, "error", {"error": "prompt was not delivered", "hint":
                 f"the agent stayed idle with an empty input box; re-send with "
                 f"`{cli_ref()} send {meta['id']} --prompt-file {shlex.quote(prompt_file_for(meta, prompt))}`"}
@@ -433,7 +436,7 @@ def prompt_pending(box, prompt):
 
 def transcript_has_user_turn(meta, since_ns):
     """True when the transcript has a user entry (not meta) or a queued prompt written after since_ns."""
-    path = transcript_path_for(meta.get("session_id"), meta.get("claude_config_dir") or os.environ.get("CLAUDE_CONFIG_DIR"))
+    path = transcript_path_for(meta.get("session_id"), meta_config_dir(meta))
     if not path:
         return False
     try:
@@ -519,8 +522,7 @@ def ensure_submitted(meta, prompt, delays=None, attempts=None):
             log(f"{meta['id']}: prompt was not delivered")
             return "undelivered"
         log(f"{meta['id']}: prompt was lost, re-sending ({resend}/{attempts})")
-        meta["last_prompt_at_ns"] = time.time_ns()
-        save_meta(meta)
+        store_meta(meta, last_prompt_at_ns=time.time_ns())
         try:
             herdr("agent", "prompt", meta["id"], prompt, timeout=60)
         except HerdrError as e:
@@ -532,7 +534,7 @@ def press_enter_until_started(meta, prompt, delays):
     """True when the turn started or the outcome is out of our hands (a dialog); False when every
     delay passed with no sign of the turn."""
     since = meta.get("last_prompt_at_ns", 0)
-    config_dir = meta.get("claude_config_dir") or os.environ.get("CLAUDE_CONFIG_DIR")
+    config_dir = meta_config_dir(meta)
     for attempt, delay in enumerate(delays, 1):
         deadline = time.monotonic() + delay
         while time.monotonic() < deadline:

@@ -339,6 +339,42 @@ for a lost `send` prompt); the tab is kept.
 
 Since 0.6.0 a turn counts as started only on a positive signal: a user entry (not meta) or a queued prompt (`queue-operation`) in the transcript after the prompt, or a newer result. herdr's `idle` and `done` both mean "ready for input" (`unknown` too once the submit delays run out), so an agent that shows `done` after its SessionStart hooks is no longer taken as busy. Every prompt sent (`spawn`, `send`, automatic `continue`) is saved as `<agent dir>/last-prompt.md` and re-sends use it. An interactive `wait` also watches for a prompt lost after the start: when the agent is ready for input with an empty box and no signal `HERDR_AGENT_PROMPT_WATCHDOG_S` seconds (default 60) after the prompt, it re-sends the last prompt once (`prompt was lost after start, re-sending`) and notifies the user if that does not start a turn either. A `blocked` agent is left alone.
 
+### Switching Claude profiles (0.6.1)
+
+`herdr-agent switch-profile` moves a root session's live agent tree to another Claude profile (another
+`CLAUDE_CONFIG_DIR`). It is called by the `/switch-profile` worker of
+[claude-profiles](https://github.com/dmytromykhailiuk/claude-profiles) before the root session itself is relaunched;
+agents do not run it.
+
+```
+herdr-agent switch-profile --root <root session id> --config-dir <dir> [--target-name <name>] [--check] [--json]
+```
+
+- `--config-dir ""` is the default profile: `CLAUDE_CONFIG_DIR` is removed from the agent's launch record instead of set.
+- Every live agent of the tree (any depth) is relaunched deepest first with `--resume <same session id>`. Per agent: a
+  working turn gets up to 30 s and a dialog up to 60 s to end; the launch record and `meta.json` get the new profile and
+  `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`; the old `claude` process (checked with `ps`) gets SIGTERM, a second one after
+  15 s, never SIGKILL; only after it has exited does the new tab start, so two processes never write one transcript.
+  An agent whose `claude` survives both signals is reported as failed and keeps running on the old profile.
+- The relaunched agent gets one prompt matching what it was doing: continue an interrupted turn, ask a lost question again,
+  or keep waiting without acting. An agent that had already finished (a fresh `done.json`, or a fresh `result.json` with
+  no background tasks or queued notifications) gets none. On resume the SessionStart hook lists the session's live
+  sub-agents (`Live sub-agents of this session (...)`), so an orchestrator knows whom to `wait` for again.
+- Every agent's cwd must be trusted in the target profile's `.claude.json` (an entry for the folder or a parent with
+  `hasTrustDialogAccepted: true`; a folder with its own `.mcp.json` or MCP pre-approval in `.claude/settings.local.json`
+  needs its own entry). Otherwise nothing changes, the command exits 3 and lists the folders under `untrusted`; run
+  `claude` there once with that profile and accept the dialog. Another profile's `.claude.json` is never edited.
+- While an agent is switched, `<agent dir>/switching.json` marks it: a parent's `wait` keeps waiting through the relaunch
+  (no exit 5, no closing of its tree), and `send`, `keys`, `gc` and orphan sweeps leave it alone. A marker older than
+  10 minutes, or one whose switching process is gone, is ignored.
+- The command holds `<state>/restore.lock` for its whole run, so it never overlaps a Herdr restore or another switch
+  (exit 3). `--check` validates and lists what would be switched, changing nothing.
+- `--json` prints `{"switched": [{"id", "session_id", ...}], "skipped": [{"id", "reason"}], "failed": [{"id", "error"}],
+  "untrusted": [cwd]}`, plus `error` when refused. Exit codes: 0 fine (also with no agents), 1 some agents failed,
+  2 usage, 3 refused.
+- Timeouts (seconds): `HERDR_AGENT_SWITCH_WORKING_S` (30), `HERDR_AGENT_SWITCH_BLOCKED_S` (60),
+  `HERDR_AGENT_SWITCH_TERM_S` (15 per SIGTERM), `HERDR_AGENT_SWITCH_READY_S` (60), `HERDR_AGENT_SWITCH_POLL_S` (0.5).
+
 ### agent-worktree integration (0.5.2)
 
 When the `agent-worktree` plugin has an active task for the root session, herdr-agents reads its state file (read-only) and adapts three things:

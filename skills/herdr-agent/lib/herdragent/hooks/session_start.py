@@ -7,6 +7,8 @@ from .. import core
 from . import common
 
 INJECT_SOURCES = ("startup", "clear", "compact")
+RESUME_SOURCE = "resume"
+FINAL_STATUSES = ("done", "dead", "error", "closed", "no_result")
 BUDGET_S = 2.0
 PS_LEVELS = 4
 
@@ -55,8 +57,53 @@ def task_mode(payload, env):
         return autonomy.INTERACTIVE
 
 
+def is_spawned_session(payload, env):
+    if core.agent_depth(env) < 1 or common.is_sdk(env) or not env.get("HERDR_AGENT_ID"):
+        return False
+    return not payload.get("agent_id") and not payload.get("agent_type")
+
+
+def live_children(payload, env):
+    if not core.in_herdr(env):
+        return []
+    if is_main_session(payload, env):
+        sid = payload.get("session_id") or env.get("CLAUDE_CODE_SESSION_ID")
+        if not sid:
+            return []
+
+        def is_child(meta):
+            return meta.get("root_session_id") == sid and not meta.get("parent_agent_id")
+    elif is_spawned_session(payload, env):
+        own = env["HERDR_AGENT_ID"]
+
+        def is_child(meta):
+            return meta.get("parent_agent_id") == own
+    else:
+        return []
+    from ..results import iter_metas
+    return [m for _name, m in iter_metas()
+            if m and m.get("id") and is_child(m) and not m.get("closed") and m.get("status") not in FINAL_STATUSES]
+
+
+def children_context(children, cli):
+    listed = ", ".join(f"{m['id']} ({m.get('role') or '?'}, {m.get('status') or '?'})" for m in children)
+    return (f"Live sub-agents of this session (their background waits ended with the previous process): {listed}; "
+            f'run "{cli} wait <id>" in the background to collect each result.')
+
+
+def inject_resume(payload, env, cli):
+    children = live_children(payload, env)
+    if children:
+        common.emit({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                            "additionalContext": children_context(children, cli)}})
+
+
 def inject(payload, env, cli):
-    if payload.get("source", "startup") not in INJECT_SOURCES:
+    source = payload.get("source", "startup")
+    if source == RESUME_SOURCE:
+        inject_resume(payload, env, cli)
+        return
+    if source not in INJECT_SOURCES:
         return
     kind = orchestrator_kind(payload, env)
     if kind:

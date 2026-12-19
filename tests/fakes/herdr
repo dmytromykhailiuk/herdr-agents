@@ -7,6 +7,7 @@ import sys
 import time
 
 STATE_PATH = os.environ.get("FAKE_HERDR_STATE")
+IMPOSSIBLE_PID = 1 << 23
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 MUTATING = {
@@ -251,9 +252,9 @@ def process_info(state, pane):
     shell = {"argv0": pane["shell_name"], "cwd": pane["cwd"], "name": pane["shell_name"], "pid": pane["shell_pid"]}
     if pane.get("process_argv"):
         argv = pane["process_argv"]
-        procs = [{
+        procs = [dict(p) for p in pane.get("extra_foreground") or []] + [{
             "argv": argv, "argv0": argv[0], "cmdline": " ".join(argv), "cwd": pane["cwd"],
-            "name": os.path.basename(argv[0]), "pid": pane["shell_pid"] + 1,
+            "name": os.path.basename(argv[0]), "pid": pane.get("claude_pid") or IMPOSSIBLE_PID + pane["shell_pid"],
         }]
     elif shell_is_ready(pane):
         procs = [shell]

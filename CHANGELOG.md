@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.1 - 2026-12-18
+
+Integration stays 3.
+
+- New `herdr-agent switch-profile --root <sid> --config-dir <dir> [--target-name <name>] [--check] [--json]` (run by claude-profiles' `/switch-profile` worker, not by agents): relaunches every live sub-agent of the root session's tree, deepest first, with `--resume <same session id>` under another Claude profile. `--config-dir ""` means the default profile: `CLAUDE_CONFIG_DIR` is removed from the launch record's env. Per agent: a working turn gets up to 30 s and a dialog up to 60 s to end; the launch record gets the new `claude_config_dir`, env and `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`; the old `claude` (confirmed with `ps`) gets SIGTERM, a second SIGTERM after 15 s, and is never SIGKILLed (still alive after another 15 s: the agent is reported as failed and left running); only then the new tab starts. A relaunched agent that was working, blocked or idle gets a matching prompt; a finished one (fresh `done.json`, or a fresh `result.json` with no background tasks or queued notifications) gets none. The JSON always has `switched`, `skipped`, `failed` and `untrusted`. Exit codes: 0 fine (also with no agents), 1 some failed, 2 usage, 3 refused with nothing changed (a cwd not trusted in the target profile's `.claude.json`, or another switch or a Herdr restore holds `restore.lock`, which the command holds for its whole run). `--check` only validates and lists what would be switched. Timeouts: `HERDR_AGENT_SWITCH_WORKING_S`, `_BLOCKED_S`, `_TERM_S`, `_READY_S`, `_POLL_S`.
+- Switch marker `<agent dir>/switching.json` (`target_config_dir`, `started_at`, `by_pid`): while it is younger than 10 minutes and its process is alive, the agent counts as alive. `wait` (both loops) does not return `dead`, `blocked` or an idle-grace result, does not close the tree, and sends no automatic continue or watchdog re-send; after the marker goes away its state is reset and the fresh `pane_id`/`claude_config_dir` are read from disk. `send`/`keys` do not mark the agent dead, orphan sweeps do not close it or its children, and `gc` keeps its directory (`--close-idle` skips it).
+- `meta.json` merge: `wait`, `send` and `keys` no longer write back their whole in-memory copy of `meta.json`; they re-read it and update only their own keys, so a relaunch's `pane_id`, `tab_id` and `claude_config_dir` are not overwritten by a waiting parent.
+- `trust.is_trusted(cwd, config_dir=...)` checks another profile's `.claude.json` (`""` = `~/.claude.json`): an entry with `hasTrustDialogAccepted: true` for the folder or any parent counts (`false` does not stop the walk); a folder whose own `.claude/settings.local.json` pre-approves MCP servers, or which has a `.mcp.json`, needs its own entry; a missing `.claude.json` counts as untrusted. Without `config_dir` the old rule is unchanged.
+- Resume context: on SessionStart `resume`, a session with live child agents gets a `Live sub-agents of this session (...)` block in its additional context, so a relaunched orchestrator knows which agents to `wait` for again.
+- Test fake `herdr`: `pane process-info` reports a claude pid that cannot exist unless a pane sets `claude_pid`, and `extra_foreground` adds processes before it.
+
 ## 0.6.0 - 2026-12-11
 
 Integration stays 3.

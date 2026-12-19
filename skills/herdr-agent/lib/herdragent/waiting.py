@@ -8,8 +8,8 @@ from .core import EXIT_ERR, env_float, log
 from .herdr import (HerdrError, agent_info, focus_tab, herdr, notify, pane_exists, pane_tab, screen, tab_focused,
                     tab_info)
 from .results import (API_ERROR_PREFIX, CONTINUE_PROMPT, STATUS_EXIT, agent_dir, api_error_check,
-                      api_error_hint, cli_ref, emit, fresh_done, iter_metas, read_result, save_meta,
-                      transcript_fallback, transcript_last)
+                      api_error_hint, cli_ref, emit, fresh_done, iter_metas, read_result, switching,
+                      transcript_fallback, transcript_last, update_meta)
 from .spawn import (ensure_submitted, input_empty, last_prompt, launches_call, ready_for_input, send_prompt,
                     turn_started)
 
@@ -20,6 +20,26 @@ PENDING_GRACE_S = 30.0
 TRANSCRIPT_TAIL_LINES = 400
 TRANSCRIPT_TAIL_BYTES = 1 << 20
 EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+FRESH_KEYS = ("pane_id", "tab_id", "claude_config_dir")
+
+
+def set_meta(meta, **fields):
+    """Record fields in memory and on disk without writing back the rest of the in-memory copy;
+    pane_id, tab_id and claude_config_dir are taken from disk, where a relaunch may have moved them."""
+    meta.update(fields)
+    fresh = update_meta(meta["id"], base=meta, **fields)
+    for key in FRESH_KEYS:
+        if fresh and key in fresh:
+            meta[key] = fresh[key]
+    return meta
+
+
+def refresh_meta(meta):
+    fresh = update_meta(meta["id"], base=meta)
+    for key in FRESH_KEYS:
+        if fresh and key in fresh:
+            meta[key] = fresh[key]
+    return meta
 
 
 def iso_ns(ts):
@@ -114,6 +134,7 @@ def do_wait(meta, timeout, poll=1.0):
     risky = False
     pending_ns, pending_at = None, None
     agent_gone = False
+    switch_seen = False
     while True:
         r = read_result(meta)
         if r and r.get("written_at_ns", 0) > max(since, rejected_ns):
@@ -147,26 +168,36 @@ def do_wait(meta, timeout, poll=1.0):
                     text = transcript_fallback(meta, since)
                 if api_error_check(meta, since, text):
                     return api_error_result(meta, text, r.get("source"))
-                meta["status"] = "done"
-                save_meta(meta)
+                set_meta(meta, status="done")
                 return "done", text, {"source": r.get("source")}
 
         info = agent_info(meta["id"])
+        moving = switching(meta["id"])
+        if moving:
+            switch_seen = True
+        elif switch_seen:
+            switch_seen = False
+            seen_working, idle_since, blocked_since = False, None, None
+            refresh_meta(meta)
+        if info is None and moving:
+            if deadline and time.monotonic() > deadline:
+                set_meta(meta, status="timeout")
+                return "timeout", None, {"hint": f"still running; resume with `{cli_ref()} wait {meta['id']}`"}
+            time.sleep(poll)
+            continue
         if info is None:
             r = read_result(meta)
             if r and r.get("written_at_ns", 0) > max(since, rejected_ns) and not agent_gone:
                 agent_gone = True
                 continue
-            meta["status"] = "dead"
-            save_meta(meta)
+            set_meta(meta, status="dead")
             alive = pane_exists(meta.get("pane_id"))
             return "dead", None, {"screen": screen(meta) if alive else "",
                                   "hint": "agent exited" if alive else "tab/pane was closed"}
         if info.get("pane_id") and info["pane_id"] != meta.get("pane_id"):
-            meta.update(pane_id=info["pane_id"], tab_id=info.get("tab_id"))
-            save_meta(meta)
+            set_meta(meta, pane_id=info["pane_id"], tab_id=info.get("tab_id"))
 
-        state = info.get("agent_status")
+        state = "switching" if moving else info.get("agent_status")
         now = time.monotonic()
         if state != "blocked":
             blocked_since = None
@@ -175,8 +206,7 @@ def do_wait(meta, timeout, poll=1.0):
         elif state == "blocked" and now - (blocked_since := blocked_since or now) < 2:
             pass
         elif state == "blocked":
-            meta["status"] = "blocked"
-            save_meta(meta)
+            set_meta(meta, status="blocked")
             return "blocked", None, {"screen": screen(meta), "hint":
                     f"answer with `{cli_ref()} keys {meta['id']} <keys>` then `{cli_ref()} wait {meta['id']} --close`"}
         elif state in ("idle", "done") and not bg_noted:
@@ -187,27 +217,22 @@ def do_wait(meta, timeout, poll=1.0):
                 if text and (marked or text.lstrip().startswith(API_ERROR_PREFIX)):
                     return api_error_result(meta, text, "transcript-fallback")
                 if text:
-                    meta["status"] = "done"
-                    save_meta(meta)
+                    set_meta(meta, status="done")
                     return "done", text, {"source": "transcript-fallback"}
-                meta["status"] = "no_result"
-                save_meta(meta)
+                set_meta(meta, status="no_result")
                 return "no_result", None, {"screen": screen(meta), "hint":
                         "agent is idle but produced no final message (interrupted, API error, or prompt never started)"}
         else:
             idle_since = None
 
         if deadline and now > deadline:
-            meta["status"] = "timeout"
-            save_meta(meta)
+            set_meta(meta, status="timeout")
             return "timeout", None, {"hint": f"still running; resume with `{cli_ref()} wait {meta['id']}`"}
         time.sleep(poll)
 
 
 def api_error_result(meta, text, source):
-    meta["status"] = "api_error"
-    meta["api_error"] = (text or "").strip()[:500]
-    save_meta(meta)
+    set_meta(meta, status="api_error", api_error=(text or "").strip()[:500])
     return "api_error", None, {"source": source, "api_error": meta["api_error"]}
 
 
@@ -216,13 +241,15 @@ def wait_turn(meta, timeout):
     (sleep, lost connection) and the session is still alive."""
     started = time.monotonic()
     status, text, extra = do_wait(meta, timeout)
+    if status == "api_error" and switching(meta["id"]):
+        status, text, extra = wait_after_switch(meta, timeout, started, (status, text, extra))
     if status != "api_error":
         return status, text, extra
     first = extra.get("api_error")
     info = agent_info(meta["id"])
     if info is not None and pane_exists(info.get("pane_id") or meta.get("pane_id")):
         log(f"{meta['id']}: turn ended on an API error ({first[:120]!r}); sending one automatic continue")
-        meta["auto_continues"] = meta.get("auto_continues", 0) + 1
+        set_meta(meta, auto_continues=meta.get("auto_continues", 0) + 1)
         settle = time.monotonic() + 15
         while time.monotonic() < settle and (info or {}).get("agent_status") == "working":
             time.sleep(0.5)
@@ -241,9 +268,31 @@ def wait_turn(meta, timeout):
             why = f"continue not delivered ({sent}: {sent_extra.get('hint') or sent_extra.get('error') or ''})"
     else:
         why = "session is gone (tab/pane closed), no automatic continue"
-    meta["status"] = "api_error"
-    save_meta(meta)
+    set_meta(meta, status="api_error")
     return "api_error", None, {"api_error": first, "auto_continue": why, "hint": api_error_hint(meta)}
+
+
+def wait_after_switch(meta, timeout, started, outcome, poll=1.0):
+    """A turn that ended on an API error while `switch-profile` relaunches the agent: the switch
+    sends its own prompt, so wait for the relaunch and then for that prompt's turn instead of
+    sending a continue."""
+    log(f"{meta['id']}: turn ended on an API error while the agent is relaunched on another profile; "
+        f"waiting for the relaunch")
+    before = meta.get("last_prompt_at_ns", 0)
+    while switching(meta["id"]):
+        if timeout and time.monotonic() - started > timeout:
+            set_meta(meta, status="timeout")
+            return "timeout", None, {"hint": f"still running; resume with `{cli_ref()} wait {meta['id']}`"}
+        time.sleep(poll)
+    fresh = update_meta(meta["id"], base=meta) or {}
+    for key in FRESH_KEYS:
+        if key in fresh:
+            meta[key] = fresh[key]
+    if (fresh.get("last_prompt_at_ns") or 0) <= before:
+        return outcome
+    meta["last_prompt_at_ns"] = fresh["last_prompt_at_ns"]
+    left = max(60, timeout - (time.monotonic() - started)) if timeout else timeout
+    return do_wait(meta, left)
 
 
 WAIT_SETTLE_S = 2.0
@@ -293,8 +342,7 @@ def prompt_watchdog(meta, state):
         return True
     log(f"{meta['id']}: prompt was lost after start, re-sending")
     now = time.time_ns()
-    meta["last_prompt_at_ns"] = meta["watchdog_resent_at_ns"] = now
-    save_meta(meta)
+    set_meta(meta, last_prompt_at_ns=now, watchdog_resent_at_ns=now)
     try:
         herdr("agent", "prompt", meta["id"], text, timeout=60)
         ensure_submitted(meta, text, attempts=0)
@@ -322,9 +370,7 @@ def record_plan_approval(meta, doc):
 
 
 def interactive_done(meta, doc):
-    meta["status"] = "done"
-    meta["done_status"] = doc.get("status")
-    save_meta(meta)
+    set_meta(meta, status="done", done_status=doc.get("status"))
     extra = {"done": doc}
     marker = record_plan_approval(meta, doc)
     if marker:
@@ -360,25 +406,39 @@ def wait_interactive(meta, timeout, poll=1.0):
     key, key_since, handled = None, None, False
     continued = False
     watched_ns = None
+    switch_seen = False
     while True:
         doc = fresh_done(meta, since)
         if doc:
             return interactive_done(meta, doc)
         info = agent_info(meta["id"])
+        moving = switching(meta["id"])
+        if moving:
+            switch_seen = True
+        elif switch_seen:
+            switch_seen = False
+            key, key_since, handled = None, None, False
+            refresh_meta(meta)
+        if moving:
+            if info and info.get("pane_id") and info["pane_id"] != meta.get("pane_id"):
+                set_meta(meta, pane_id=info["pane_id"], tab_id=info.get("tab_id"))
+            if deadline and time.monotonic() > deadline:
+                set_meta(meta, status="timeout")
+                return "timeout", None, {"hint": f"still running; resume with `{cli_ref()} wait {meta['id']}`"}
+            time.sleep(poll)
+            continue
         if info is None:
             doc = fresh_done(meta, since)
             if doc:
                 return interactive_done(meta, doc)
-            meta["status"] = "dead"
-            save_meta(meta)
+            set_meta(meta, status="dead")
             alive = pane_exists(meta.get("pane_id"))
             closed = close_tree(meta["id"], force=True)
             return "dead", None, {"screen": screen(meta) if alive else "",
                                   "hint": "agent exited" if alive else "tab/pane was closed",
                                   "closed_children": ", ".join(closed) or None}
         if info.get("pane_id") and info["pane_id"] != meta.get("pane_id"):
-            meta.update(pane_id=info["pane_id"], tab_id=info.get("tab_id"))
-            save_meta(meta)
+            set_meta(meta, pane_id=info["pane_id"], tab_id=info.get("tab_id"))
 
         if meta.get("last_prompt_at_ns") != watched_ns and prompt_watchdog(meta, info.get("agent_status")):
             watched_ns = meta.get("last_prompt_at_ns")
@@ -394,27 +454,23 @@ def wait_interactive(meta, timeout, poll=1.0):
                 text = turn_api_error(meta)
                 if text:
                     if continued:
-                        meta["status"] = "api_error"
-                        meta["api_error"] = text.strip()[:500]
-                        save_meta(meta)
+                        set_meta(meta, status="api_error", api_error=text.strip()[:500])
                         return "api_error", None, {"api_error": meta["api_error"],
                                                    "auto_continue": "already sent once in this wait",
                                                    "hint": api_error_hint(meta)}
                     continued = True
                     log(f"{meta['id']}: turn ended on an API error ({text[:120]!r}); sending one automatic continue")
-                    meta["auto_continues"] = meta.get("auto_continues", 0) + 1
+                    set_meta(meta, auto_continues=meta.get("auto_continues", 0) + 1)
                     meta, sent, sent_extra = send_prompt(meta, CONTINUE_PROMPT)
                     if sent not in ("working", "blocked"):
-                        meta["status"] = "api_error"
-                        save_meta(meta)
+                        set_meta(meta, status="api_error")
                         return "api_error", None, {"api_error": text.strip()[:500],
                                                    "auto_continue": f"continue not delivered ({sent})",
                                                    "hint": api_error_hint(meta)}
                     key, key_since, handled = None, None, False
 
         if deadline and now > deadline:
-            meta["status"] = "timeout"
-            save_meta(meta)
+            set_meta(meta, status="timeout")
             return "timeout", None, {"hint": f"still running; resume with `{cli_ref()} wait {meta['id']}`"}
         time.sleep(poll)
 
@@ -466,6 +522,8 @@ def parent_gone(meta, metas):
     parent = metas.get(meta.get("parent_agent_id"))
     if parent is None or parent.get("closed"):
         return True
+    if switching(parent["id"]):
+        return False
     try:
         return agent_info(parent["id"]) is None and not pane_exists(parent.get("pane_id"))
     except HerdrError:
@@ -478,7 +536,7 @@ def find_orphans():
     current = current_socket()
     orphans = []
     for m in metas.values():
-        if not m.get("parent_agent_id") or m.get("closed") or not in_current(m, current):
+        if not m.get("parent_agent_id") or m.get("closed") or not in_current(m, current) or switching(m["id"]):
             continue
         try:
             alive = agent_info(m["id"]) is not None or pane_exists(m.get("pane_id"))
@@ -531,9 +589,11 @@ def close_agent(meta, keep_files=False):
     if meta.get("session_id"):
         launches_call("forget", meta["session_id"])
     if keep_files:
-        meta["status"] = meta.get("status") if meta.get("status") in ("done", "error") else "closed"
-        meta["closed"] = True
-        save_meta(meta)
+        fields = {"status": meta.get("status") if meta.get("status") in ("done", "error") else "closed",
+                  "closed": True}
+        if meta.get("closed_by"):
+            fields["closed_by"] = meta["closed_by"]
+        set_meta(meta, **fields)
     else:
         shutil.rmtree(agent_dir(meta["id"]), ignore_errors=True)
     return closed

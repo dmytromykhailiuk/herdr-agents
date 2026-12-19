@@ -45,7 +45,51 @@ def claude_invocation(config_dir=None):
     return f"CLAUDE_CONFIG_DIR={shlex.quote(config_dir)} claude" if config_dir else "claude"
 
 
-def is_trusted(cwd):
+def profile_config_path(config_dir):
+    return os.path.join(os.path.expanduser(config_dir), ".claude.json") if config_dir \
+        else os.path.expanduser("~/.claude.json")
+
+
+def pre_approves_mcp(path):
+    if os.path.exists(os.path.join(path, ".mcp.json")):
+        return True
+    local = _read_json(os.path.join(path, ".claude", "settings.local.json")) or {}
+    servers = local.get("enabledMcpjsonServers")
+    return local.get(MCP_FLAG) is True or (isinstance(servers, list) and bool(servers))
+
+
+def trusted_in_profile(cwd, config_dir):
+    """Whether cwd is trusted in the profile at config_dir ("" = the default ~/.claude.json),
+    by the rule observed for interactive Claude Code: an entry for cwd or any parent with
+    hasTrustDialogAccepted true (false entries, which Claude writes for folders it opened with
+    inherited trust, do not stop the walk), except that a folder whose own settings pre-approve
+    project MCP servers, or which has a .mcp.json, needs an entry of its own. A missing or
+    unreadable .claude.json counts as untrusted: that profile would show the dialog."""
+    data = _read_json(profile_config_path(config_dir))
+    projects = data.get("projects") if data else None
+    if not isinstance(projects, dict):
+        return False
+
+    def accepted(key):
+        entry = projects.get(key)
+        return isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True
+
+    path = os.path.realpath(cwd)
+    own = {path, os.path.abspath(os.path.expanduser(cwd))}
+    if any(accepted(k) for k in own):
+        return True
+    if pre_approves_mcp(path):
+        return False
+    while True:
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+        if accepted(path):
+            return True
+
+
+def is_trusted(cwd, config_dir=None):
     """Whether Claude Code trusts cwd, mirroring its observed rule (2.1.30x): inside a
     git checkout an entry for cwd or a parent up to the checkout's toplevel counts
     (folders above it are not inherited); a linked worktree is also covered by the
@@ -55,7 +99,12 @@ def is_trusted(cwd):
     An agent started in an untrusted folder stops at the trust dialog, and once it
     is accepted the session carries on without its CLI flags: a different session
     id, no --settings (so no Stop hook and no result), no --effort. Refuse to start
-    there instead. Unknown state (no readable .claude.json) counts as trusted."""
+    there instead. Unknown state (no readable .claude.json) counts as trusted.
+
+    With config_dir (a profile's CLAUDE_CONFIG_DIR, "" for the default one) the check reads
+    that profile instead and follows trusted_in_profile."""
+    if config_dir is not None:
+        return trusted_in_profile(cwd, config_dir)
     path = os.path.realpath(cwd)
     try:
         with open(claude_config_path(), encoding="utf-8") as f:
