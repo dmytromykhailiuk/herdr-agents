@@ -1,12 +1,15 @@
 import datetime as dt
+import fcntl
 import glob
 import json
 import os
+import re
 import shlex
+import subprocess
 import sys
 import time
 
-from . import core
+from . import core, launches
 from .core import EXIT_API_ERROR, EXIT_BLOCKED, EXIT_DEAD, EXIT_ERR, EXIT_NORESULT, EXIT_OK, EXIT_TIMEOUT, die, log
 from .trust import claude_invocation
 
@@ -29,13 +32,17 @@ CONTINUE_PROMPT = ("continue (your previous turn was cut off by an API error: pi
 
 SWITCH_FILE = "switching.json"
 SWITCH_STALE_S = 600
+TREE_SWITCH_DIR = "switching"
+TREE_SWITCH_STALE_S = 10800
+META_LOCK_FILE = "meta.lock"
 SWITCH_PROMPTS = {
     "working": ("The session was relaunched on another Claude profile ({target}). Your in-flight turn and "
                 "background jobs were lost. Continue the task from where you stopped and finish with the full "
                 "final report your task asks for; for live sub-agents listed in the session context, run "
                 "herdr-agent wait <id> again."),
     "blocked": ("The session was relaunched on another Claude profile ({target}). Your pending question or "
-                "dialog was lost; ask it again and wait for the answer."),
+                "dialog was lost; ask it again and wait for the answer. For live sub-agents listed in the session "
+                "context, run herdr-agent wait <id> again in the background."),
     "idle": ("The session was relaunched on another Claude profile ({target}). Do not continue on your own: if "
              "you were waiting for the user, keep waiting; run herdr-agent wait <id> again in the background for "
              "live sub-agents listed in the session context."),
@@ -133,6 +140,96 @@ def switching(agent_id):
         return False
     pid = doc.get("by_pid")
     return not (isinstance(pid, int) and pid > 0 and not _pid_alive(pid))
+
+
+def take_meta_field(agent_id, key):
+    """Read one meta.json field, write null in its place and return the old value, under a lock on
+    meta.lock so that two waiters never both take the same pending prompt."""
+    d = agent_dir(agent_id)
+    path = os.path.join(d, "meta.json")
+    try:
+        lock = open(os.path.join(d, META_LOCK_FILE), "a")
+    except OSError:
+        return None
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(path, encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(meta, dict):
+            return None
+        value = meta.get(key)
+        if value is not None:
+            meta[key] = None
+            meta["updated_at"] = time.time()
+            core.atomic_write(path, json.dumps(meta, indent=2, ensure_ascii=False))
+        return value
+
+
+def norm_config(cfg):
+    return os.path.realpath(os.path.expanduser(cfg)) if launches._non_default_config_dir(cfg) else ""
+
+
+def pid_start(pid):
+    """Start time of pid as ps prints it, or None when it cannot be read."""
+    try:
+        p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    out = " ".join(p.stdout.split())
+    return out if p.returncode == 0 and out else None
+
+
+def tree_marker_path(root_session_id):
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", str(root_session_id)).lstrip(".") or "_"
+    return os.path.join(str(core.state_dir()), TREE_SWITCH_DIR, f"{name}.json")
+
+
+def write_tree_switching(root_session_id, target_config_dir, pid):
+    core.atomic_write(tree_marker_path(root_session_id), json.dumps({
+        "root_session_id": root_session_id,
+        "target_config_dir": target_config_dir or "",
+        "started_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "by_pid": pid,
+        "by_pid_start": pid_start(pid),
+    }, indent=2))
+
+
+def clear_tree_switching(root_session_id):
+    try:
+        os.unlink(tree_marker_path(root_session_id))
+    except FileNotFoundError:
+        pass
+
+
+def tree_switching(root_session_id):
+    """The tree marker of root_session_id while it is valid (its process is alive with the recorded
+    start time and the marker is younger than TREE_SWITCH_STALE_S), else None."""
+    if not root_session_id:
+        return None
+    try:
+        with open(tree_marker_path(root_session_id), encoding="utf-8") as f:
+            doc = json.load(f)
+        if not isinstance(doc, dict) or doc.get("root_session_id") != root_session_id:
+            return None
+        started = dt.datetime.fromisoformat(str(doc["started_at"]).replace("Z", "+00:00"))
+        pid = doc["by_pid"]
+        recorded_start = doc["by_pid_start"]
+        if not isinstance(doc["target_config_dir"], str):
+            return None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=dt.timezone.utc)
+    if time.time() - started.timestamp() > TREE_SWITCH_STALE_S:
+        return None
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not _pid_alive(pid):
+        return None
+    if pid_start(pid) != recorded_start:
+        return None
+    return doc
 
 
 def iter_metas():

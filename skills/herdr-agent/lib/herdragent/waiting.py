@@ -9,7 +9,7 @@ from .herdr import (HerdrError, agent_info, focus_tab, herdr, notify, pane_exist
                     tab_info)
 from .results import (API_ERROR_PREFIX, CONTINUE_PROMPT, STATUS_EXIT, agent_dir, api_error_check,
                       api_error_hint, cli_ref, emit, fresh_done, iter_metas, read_result, switching,
-                      transcript_fallback, transcript_last, update_meta)
+                      take_meta_field, transcript_fallback, transcript_last, update_meta)
 from .spawn import (ensure_submitted, input_empty, last_prompt, launches_call, ready_for_input, send_prompt,
                     turn_started)
 
@@ -20,12 +20,13 @@ PENDING_GRACE_S = 30.0
 TRANSCRIPT_TAIL_LINES = 400
 TRANSCRIPT_TAIL_BYTES = 1 << 20
 EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
-FRESH_KEYS = ("pane_id", "tab_id", "claude_config_dir")
+FRESH_KEYS = ("pane_id", "tab_id", "claude_config_dir", "last_prompt_at_ns", "relaunched_at_ns",
+              "relaunch_kept_result_ns")
 
 
 def set_meta(meta, **fields):
     """Record fields in memory and on disk without writing back the rest of the in-memory copy;
-    pane_id, tab_id and claude_config_dir are taken from disk, where a relaunch may have moved them."""
+    FRESH_KEYS are taken from disk, where a relaunch may have moved them."""
     meta.update(fields)
     fresh = update_meta(meta["id"], base=meta, **fields)
     for key in FRESH_KEYS:
@@ -34,12 +35,76 @@ def set_meta(meta, **fields):
     return meta
 
 
-def refresh_meta(meta):
-    fresh = update_meta(meta["id"], base=meta)
+def disk_meta(meta):
+    """meta.json as it is on disk now, or the in-memory copy when it cannot be read."""
+    try:
+        with open(os.path.join(agent_dir(meta["id"]), "meta.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return meta
+    return doc if isinstance(doc, dict) else meta
+
+
+def take_fresh(meta, fresh):
     for key in FRESH_KEYS:
-        if fresh and key in fresh:
+        if key in fresh:
             meta[key] = fresh[key]
     return meta
+
+
+def turn_since(meta, since=0):
+    """Start of the turn being waited for: the last prompt, or the last relaunch by
+    `switch-profile`, whichever is later; nothing written before it belongs to the turn."""
+    return max(since or 0, meta.get("last_prompt_at_ns") or 0, meta.get("relaunched_at_ns") or 0)
+
+
+def result_since(meta, r, since):
+    """Turn start for result r: since, except for the result `switch-profile` found already answering
+    the current prompt and kept (relaunched with no new prompt), whose turn began at that prompt."""
+    written = (r or {}).get("written_at_ns", 0)
+    prompt_ns = meta.get("last_prompt_at_ns") or 0
+    if written and written == meta.get("relaunch_kept_result_ns") and written > prompt_ns:
+        return min(since, prompt_ns)
+    return since
+
+
+def relaunched(meta, fresh):
+    return (fresh.get("relaunched_at_ns") or 0) > (meta.get("relaunched_at_ns") or 0)
+
+
+def switch_failure(fresh, since):
+    """The `switch_failed` record of an agent whose relaunch failed after since, or None."""
+    failed = fresh.get("switch_failed")
+    if not isinstance(failed, dict):
+        return None
+    at = failed.get("at_ns")
+    return failed if not isinstance(at, int) or at > since else None
+
+
+def switch_failed_result(meta, failed):
+    set_meta(meta, status="dead")
+    return "dead", None, {"screen": "", "hint":
+            f"relaunch on the target profile failed: {failed.get('error') or 'unknown error'}; its sub-agents were "
+            f"left running; resume it by hand with claude --resume {meta.get('session_id') or '<session_id>'}"}
+
+
+def deliver_switch_prompt(meta, fresh):
+    """Send the relaunch prompt `switch-profile` could not deliver. Several waiters may watch one
+    agent, so the prompt is taken from meta.json under its lock and only the taker sends it.
+    Returns (status, extra) of the send, or None when there was nothing to send."""
+    if not fresh.get("pending_switch_prompt"):
+        return None
+    pending = take_meta_field(meta["id"], "pending_switch_prompt")
+    text = pending.get("text") if isinstance(pending, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return None
+    log(f"{meta['id']}: sending the relaunch prompt switch-profile could not deliver")
+    _meta, sent, extra = send_prompt(meta, text)
+    if sent in ("busy", "blocked"):
+        update_meta(meta["id"], pending_switch_prompt=pending)
+    elif sent != "working":
+        log(f"{meta['id']}: relaunch prompt not delivered ({sent}: {extra.get('error') or extra.get('hint') or ''})")
+    return sent, extra
 
 
 def iso_ns(ts):
@@ -125,7 +190,7 @@ def settled(meta, r, window, poll=SETTLE_POLL_S):
 def do_wait(meta, timeout, poll=1.0):
     """Block until the current turn finishes. Returns (status, result_text, extra)."""
     deadline = time.monotonic() + timeout if timeout else None
-    since = meta.get("last_prompt_at_ns", 0)
+    since = turn_since(meta)
     seen_working = False
     idle_since = None
     bg_noted = False
@@ -135,9 +200,20 @@ def do_wait(meta, timeout, poll=1.0):
     pending_ns, pending_at = None, None
     agent_gone = False
     switch_seen = False
+    undelivered = None
     while True:
+        moving = switching(meta["id"])
+        fresh = meta if moving else disk_meta(meta)
+        if moving:
+            switch_seen = True
+        elif switch_seen or relaunched(meta, fresh):
+            switch_seen = False
+            seen_working, idle_since, blocked_since = False, None, None
+            bg_noted = False
+            since = turn_since(take_fresh(meta, fresh), since)
         r = read_result(meta)
-        if r and r.get("written_at_ns", 0) > max(since, rejected_ns):
+        turn = result_since(meta, r, since)
+        if r and r.get("written_at_ns", 0) > max(turn, rejected_ns):
             written = r.get("written_at_ns", 0)
             path = r.get("transcript_path")
             final, quiet = True, False
@@ -157,7 +233,7 @@ def do_wait(meta, timeout, poll=1.0):
                         f"taking the last result")
                     quiet = True
             if final:
-                if (not agent_gone and not quiet and (bg_noted or risky or queue_activity_since(path, since))
+                if (not agent_gone and not quiet and (bg_noted or risky or queue_activity_since(path, turn))
                         and not settled(meta, r, result_settle_s())):
                     log(f"{meta['id']}: a new turn started after the result; waiting for it")
                     rejected_ns, seen_working, idle_since = written, True, None
@@ -165,20 +241,13 @@ def do_wait(meta, timeout, poll=1.0):
                     continue
                 text = r.get("message") or ""
                 if not text.strip():
-                    text = transcript_fallback(meta, since)
-                if api_error_check(meta, since, text):
+                    text = transcript_fallback(meta, turn)
+                if api_error_check(meta, turn, text):
                     return api_error_result(meta, text, r.get("source"))
                 set_meta(meta, status="done")
                 return "done", text, {"source": r.get("source")}
 
         info = agent_info(meta["id"])
-        moving = switching(meta["id"])
-        if moving:
-            switch_seen = True
-        elif switch_seen:
-            switch_seen = False
-            seen_working, idle_since, blocked_since = False, None, None
-            refresh_meta(meta)
         if info is None and moving:
             if deadline and time.monotonic() > deadline:
                 set_meta(meta, status="timeout")
@@ -186,8 +255,11 @@ def do_wait(meta, timeout, poll=1.0):
             time.sleep(poll)
             continue
         if info is None:
+            failed = switch_failure(disk_meta(meta), since)
+            if failed:
+                return switch_failed_result(meta, failed)
             r = read_result(meta)
-            if r and r.get("written_at_ns", 0) > max(since, rejected_ns) and not agent_gone:
+            if r and r.get("written_at_ns", 0) > max(result_since(meta, r, since), rejected_ns) and not agent_gone:
                 agent_gone = True
                 continue
             set_meta(meta, status="dead")
@@ -209,6 +281,12 @@ def do_wait(meta, timeout, poll=1.0):
             set_meta(meta, status="blocked")
             return "blocked", None, {"screen": screen(meta), "hint":
                     f"answer with `{cli_ref()} keys {meta['id']} <keys>` then `{cli_ref()} wait {meta['id']} --close`"}
+        elif state in ("idle", "done") and not bg_noted and (delivery := deliver_switch_prompt(meta, fresh)):
+            idle_since = None
+            if delivery[0] == "working":
+                since = turn_since(meta, since)
+            elif delivery[0] not in ("busy", "blocked"):
+                undelivered = delivery
         elif state in ("idle", "done") and not bg_noted:
             idle_since = idle_since or now
             grace = 8 if seen_working else 45
@@ -220,8 +298,12 @@ def do_wait(meta, timeout, poll=1.0):
                     set_meta(meta, status="done")
                     return "done", text, {"source": "transcript-fallback"}
                 set_meta(meta, status="no_result")
-                return "no_result", None, {"screen": screen(meta), "hint":
-                        "agent is idle but produced no final message (interrupted, API error, or prompt never started)"}
+                hint = "agent is idle but produced no final message (interrupted, API error, or prompt never started)"
+                if undelivered:
+                    sent, sent_extra = undelivered
+                    hint = (f"the relaunch prompt after the profile switch was not delivered ({sent}: "
+                            f"{sent_extra.get('error') or sent_extra.get('hint') or ''})")
+                return "no_result", None, {"screen": screen(meta), "hint": hint}
         else:
             idle_since = None
 
@@ -278,19 +360,17 @@ def wait_after_switch(meta, timeout, started, outcome, poll=1.0):
     sending a continue."""
     log(f"{meta['id']}: turn ended on an API error while the agent is relaunched on another profile; "
         f"waiting for the relaunch")
-    before = meta.get("last_prompt_at_ns", 0)
+    before = turn_since(meta)
     while switching(meta["id"]):
         if timeout and time.monotonic() - started > timeout:
             set_meta(meta, status="timeout")
             return "timeout", None, {"hint": f"still running; resume with `{cli_ref()} wait {meta['id']}`"}
         time.sleep(poll)
-    fresh = update_meta(meta["id"], base=meta) or {}
-    for key in FRESH_KEYS:
-        if key in fresh:
-            meta[key] = fresh[key]
-    if (fresh.get("last_prompt_at_ns") or 0) <= before:
+    fresh = disk_meta(meta)
+    if (turn_since(fresh) <= before and not fresh.get("pending_switch_prompt")
+            and not switch_failure(fresh, before)):
         return outcome
-    meta["last_prompt_at_ns"] = fresh["last_prompt_at_ns"]
+    take_fresh(meta, fresh)
     left = max(60, timeout - (time.monotonic() - started)) if timeout else timeout
     return do_wait(meta, left)
 
@@ -388,7 +468,7 @@ def plan_approved_hint(doc):
 
 def turn_api_error(meta):
     """Text of the API error the last turn ended on, or None."""
-    since = meta.get("last_prompt_at_ns", 0)
+    since = turn_since(meta)
     r = read_result(meta)
     if r and r.get("written_at_ns", 0) > since:
         text = r.get("message") or ""
@@ -402,23 +482,24 @@ def wait_interactive(meta, timeout, poll=1.0):
     """Wait for `herdr-agent done` (done.json). A turn ending, a dialog or an idle agent is not
     an outcome: it only notifies the user once per episode. Returns (status, None, extra)."""
     deadline = time.monotonic() + timeout if timeout else None
-    since = meta.get("last_prompt_at_ns", 0)
+    since = turn_since(meta)
     key, key_since, handled = None, None, False
     continued = False
     watched_ns = None
     switch_seen = False
     while True:
+        moving = switching(meta["id"])
+        fresh = meta if moving else disk_meta(meta)
+        if moving:
+            switch_seen = True
+        elif switch_seen or relaunched(meta, fresh):
+            switch_seen = False
+            key, key_since, handled = None, None, False
+            since = turn_since(take_fresh(meta, fresh), since)
         doc = fresh_done(meta, since)
         if doc:
             return interactive_done(meta, doc)
         info = agent_info(meta["id"])
-        moving = switching(meta["id"])
-        if moving:
-            switch_seen = True
-        elif switch_seen:
-            switch_seen = False
-            key, key_since, handled = None, None, False
-            refresh_meta(meta)
         if moving:
             if info and info.get("pane_id") and info["pane_id"] != meta.get("pane_id"):
                 set_meta(meta, pane_id=info["pane_id"], tab_id=info.get("tab_id"))
@@ -431,6 +512,9 @@ def wait_interactive(meta, timeout, poll=1.0):
             doc = fresh_done(meta, since)
             if doc:
                 return interactive_done(meta, doc)
+            failed = switch_failure(disk_meta(meta), since)
+            if failed:
+                return switch_failed_result(meta, failed)
             set_meta(meta, status="dead")
             alive = pane_exists(meta.get("pane_id"))
             closed = close_tree(meta["id"], force=True)
@@ -439,6 +523,14 @@ def wait_interactive(meta, timeout, poll=1.0):
                                   "closed_children": ", ".join(closed) or None}
         if info.get("pane_id") and info["pane_id"] != meta.get("pane_id"):
             set_meta(meta, pane_id=info["pane_id"], tab_id=info.get("tab_id"))
+
+        if waiting_key(info.get("agent_status")) == "idle":
+            delivery = deliver_switch_prompt(meta, fresh)
+            if delivery and delivery[0] == "working":
+                since = turn_since(meta, since)
+                key, key_since, handled = None, None, False
+                time.sleep(poll)
+                continue
 
         if meta.get("last_prompt_at_ns") != watched_ns and prompt_watchdog(meta, info.get("agent_status")):
             watched_ns = meta.get("last_prompt_at_ns")
@@ -481,8 +573,9 @@ def wait_any(meta, timeout):
     return wait_turn(meta, timeout)
 
 
-def descendants(agent_id):
-    """Descendant metas of agent_id, deepest first."""
+def descendants(agent_id, keep_failed=False):
+    """Descendant metas of agent_id, deepest first. With keep_failed, an agent whose relaunch on
+    another profile failed is left out with its whole subtree: its sub-agents were left running."""
     children = {}
     for _name, m in iter_metas():
         if m and m.get("parent_agent_id"):
@@ -491,7 +584,7 @@ def descendants(agent_id):
 
     def walk(aid):
         for child in children.get(aid, []):
-            if child["id"] in seen:
+            if child["id"] in seen or (keep_failed and child.get("switch_failed")):
                 continue
             seen.add(child["id"])
             walk(child["id"])
@@ -500,11 +593,11 @@ def descendants(agent_id):
     return order
 
 
-def close_tree(agent_id, force=True):
+def close_tree(agent_id, force=True, keep_failed=False):
     """Close the descendants of agent_id (not the agent itself). Bottom-up, so a closing
     orchestrator never sees its child die and starts a cascade of its own."""
     closed = []
-    for m in descendants(agent_id):
+    for m in descendants(agent_id, keep_failed):
         if m.get("closed"):
             continue
         try:
@@ -520,7 +613,11 @@ def close_tree(agent_id, force=True):
 
 def parent_gone(meta, metas):
     parent = metas.get(meta.get("parent_agent_id"))
-    if parent is None or parent.get("closed"):
+    if parent is None:
+        return True
+    if parent.get("switch_failed"):
+        return False
+    if parent.get("closed"):
         return True
     if switching(parent["id"]):
         return False
@@ -556,7 +653,7 @@ def close_orphans(dry_run=False, out=None):
             closed.append(m["id"])
             continue
         try:
-            close_tree(m["id"], force=True)
+            close_tree(m["id"], force=True, keep_failed=True)
             m["closed_by"] = "orphan"
             close_agent(m, keep_files=True)
             closed.append(m["id"])

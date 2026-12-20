@@ -339,7 +339,7 @@ for a lost `send` prompt); the tab is kept.
 
 Since 0.6.0 a turn counts as started only on a positive signal: a user entry (not meta) or a queued prompt (`queue-operation`) in the transcript after the prompt, or a newer result. herdr's `idle` and `done` both mean "ready for input" (`unknown` too once the submit delays run out), so an agent that shows `done` after its SessionStart hooks is no longer taken as busy. Every prompt sent (`spawn`, `send`, automatic `continue`) is saved as `<agent dir>/last-prompt.md` and re-sends use it. An interactive `wait` also watches for a prompt lost after the start: when the agent is ready for input with an empty box and no signal `HERDR_AGENT_PROMPT_WATCHDOG_S` seconds (default 60) after the prompt, it re-sends the last prompt once (`prompt was lost after start, re-sending`) and notifies the user if that does not start a turn either. A `blocked` agent is left alone.
 
-### Switching Claude profiles (0.6.1)
+### Switching Claude profiles (0.6.1, changed in 0.6.3)
 
 `herdr-agent switch-profile` moves a root session's live agent tree to another Claude profile (another
 `CLAUDE_CONFIG_DIR`). It is called by the `/switch-profile` worker of
@@ -348,6 +348,8 @@ agents do not run it.
 
 ```
 herdr-agent switch-profile --root <root session id> --config-dir <dir> [--target-name <name>] [--check] [--json]
+         [--hold-pid PID] [--working-timeout S]
+herdr-agent switch-profile --root <root session id> --release
 ```
 
 - `--config-dir ""` is the default profile: `CLAUDE_CONFIG_DIR` is removed from the agent's launch record instead of set.
@@ -368,12 +370,26 @@ herdr-agent switch-profile --root <root session id> --config-dir <dir> [--target
   (no exit 5, no closing of its tree), and `send`, `keys`, `gc` and orphan sweeps leave it alone. A marker older than
   10 minutes, or one whose switching process is gone, is ignored.
 - The command holds `<state>/restore.lock` for its whole run, so it never overlaps a Herdr restore or another switch
-  (exit 3). `--check` validates and lists what would be switched, changing nothing.
-- `--json` prints `{"switched": [{"id", "session_id", ...}], "skipped": [{"id", "reason"}], "failed": [{"id", "error"}],
-  "untrusted": [cwd]}`, plus `error` when refused. Exit codes: 0 fine (also with no agents), 1 some agents failed,
-  2 usage, 3 refused.
+  (exit 8). `--check` validates and lists what would be switched, changing nothing and writing no marker.
+- Tree marker `<state>/switching/<root session id>.json` (`target_config_dir`, `by_pid`, `by_pid_start`, ...): written
+  after the lock and the untrusted check, valid while its process is alive with the same start time and under 3 hours
+  old. `--hold-pid PID` keeps it after the command ends (the worker holds it until the root is relaunched);
+  `--release` removes it. While it is valid, `herdr-agent run`/`spawn` from a session still on another profile exit 2
+  (`a profile switch of this session tree is in progress`); agents already on the target profile are not affected.
+- `--json` prints `{"switched": [...], "skipped": [...], "failed": [...], "untrusted": [cwd], "live": [id]}`, plus
+  `error` when refused. `live` lists the agents still alive afterwards. A `failed` entry has `"fallback": "previous
+  profile"` (relaunched on the old profile, alive) or `"dead": true`; a `switched` entry has `"prompt": "pending
+  (blocked on a dialog)"` when the relaunch ended on a dialog (the tab is kept). Exit codes: 0 fine (also with no
+  agents), 1 some agents failed, 2 usage, 8 refused (was 3 before 0.6.3, which clashed with `blocked`).
+- A relaunch that fails is retried once on the previous profile (launch record and `claude_config_dir` restored from a
+  snapshot); if that fails too, `meta.json` gets `switch_failed` and `wait` returns `dead` without closing the tree.
+  `meta.json` also gets `relaunched_at_ns`, `relaunch_kept_result_ns` and `pending_switch_prompt`, which `wait` uses: no
+  result older than the relaunch is returned as `done`, except the kept result (a non-interactive agent relaunched
+  without a prompt because it already held a fresh uncollected result for its current prompt; its `written_at_ns` is
+  `relaunch_kept_result_ns`, otherwise `null`), which is the answer to the current prompt until a later prompt hides it;
+  a pending prompt is sent once when the agent is idle.
 - Timeouts (seconds): `HERDR_AGENT_SWITCH_WORKING_S` (30), `HERDR_AGENT_SWITCH_BLOCKED_S` (60),
-  `HERDR_AGENT_SWITCH_TERM_S` (15 per SIGTERM), `HERDR_AGENT_SWITCH_READY_S` (60), `HERDR_AGENT_SWITCH_POLL_S` (0.5).
+  `HERDR_AGENT_SWITCH_TERM_S` (15 per SIGTERM), `HERDR_AGENT_SWITCH_READY_S` (60), `HERDR_AGENT_SWITCH_POLL_S` (0.5), `HERDR_AGENT_SWITCH_UNKNOWN_S` (30, for herdr state `unknown`).
 
 ### agent-worktree integration (0.5.2)
 

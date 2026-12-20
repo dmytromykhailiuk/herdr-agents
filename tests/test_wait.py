@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -13,7 +14,7 @@ from _base import LIB
 
 sys.path.insert(0, str(LIB))
 
-from herdragent import core, waiting  # noqa: E402
+from herdragent import core, results, waiting  # noqa: E402
 
 SEC = 1_000_000_000
 SINCE = 1_800_000_000 * SEC
@@ -65,6 +66,11 @@ class WaitTest(unittest.TestCase):
         self.api_error = False
         self.logs = []
         self.meta = {"id": "w1", "pane_id": "p1", "session_id": "s1", "last_prompt_at_ns": SINCE}
+        self.last_text_at = 1 << 62
+        self.disk = None
+        self.moving = False
+        self.sent = []
+        self.on_send = None
 
         self.read_calls = 0
 
@@ -87,10 +93,14 @@ class WaitTest(unittest.TestCase):
             "pane_exists": lambda _p: True,
             "update_meta": lambda _id, base=None, **f: dict(base or {}, **f),
             "screen": lambda _m, **_k: "",
-            "transcript_last": lambda _m, _s: (self.last_text, False if self.last_text else None),
-            "transcript_fallback": lambda _m, _s: self.last_text,
+            "transcript_last": lambda _m, s: self.transcript_text(s),
+            "transcript_fallback": lambda _m, s: self.transcript_text(s)[0],
             "api_error_check": lambda _m, _s, _t: self.api_error,
             "log": self.logs.append,
+            "switching": lambda _aid: self.moving,
+            "disk_meta": lambda m: m if self.disk is None else dict(self.disk),
+            "take_meta_field": self.take_field,
+            "send_prompt": self.send_prompt,
         }
         for name, value in patches.items():
             p = mock.patch.object(waiting, name, value)
@@ -100,6 +110,36 @@ class WaitTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("HERDR_AGENT_RESULT_SETTLE_S", None)
+
+    def transcript_text(self, since_ns):
+        if self.last_text and self.last_text_at > since_ns:
+            return self.last_text, False
+        return "", None
+
+    def take_field(self, _aid, key):
+        value = (self.disk or {}).get(key)
+        if self.disk is not None:
+            self.disk[key] = None
+        return value
+
+    def send_prompt(self, meta, text):
+        self.sent.append(text)
+        meta["last_prompt_at_ns"] = self.clock.time_ns()
+        if self.disk is not None:
+            self.disk["last_prompt_at_ns"] = meta["last_prompt_at_ns"]
+        self.status = "working"
+        if self.on_send:
+            self.on_send()
+        return meta, "working", {}
+
+    def relaunch_at(self, t, status="idle", **fields):
+        def done():
+            self.moving = False
+            self.status = status
+            self.disk = dict(self.meta, relaunched_at_ns=self.clock.time_ns(), **fields)
+        self.moving = True
+        self.status = None
+        self.clock.at(t, done)
 
     def entry(self, kind, at_ns, **extra):
         e = {"type": kind, "timestamp": iso(at_ns), **extra}
@@ -266,6 +306,100 @@ class WaitTest(unittest.TestCase):
         status, text, _ = self.wait()
         self.assertEqual((status, text), ("dead", None))
 
+    def test_result_written_before_the_relaunch_is_not_done(self):
+        self.meta["relaunched_at_ns"] = SINCE + 10 * SEC
+        self.set_result("old", SINCE + 5 * SEC)
+        self.status = "idle"
+        self.clock.at(20, lambda: self.set_result("new", SINCE + 30 * SEC))
+        status, text, _ = self.wait()
+        self.assertEqual((status, text), ("done", "new"))
+        self.assertGreaterEqual(self.clock.now, 20)
+
+    def test_result_kept_by_the_relaunch_is_done(self):
+        self.meta.update(relaunched_at_ns=SINCE + 10 * SEC, relaunch_kept_result_ns=SINCE + 5 * SEC)
+        self.set_result("kept", SINCE + 5 * SEC)
+        self.status = "idle"
+        status, text, _ = self.wait()
+        self.assertEqual((status, text), ("done", "kept"))
+        self.assertEqual(self.sent, [])
+
+    def test_kept_result_without_a_message_takes_the_transcript_of_its_turn(self):
+        self.meta.update(relaunched_at_ns=SINCE + 10 * SEC, relaunch_kept_result_ns=SINCE + 5 * SEC)
+        self.last_text, self.last_text_at = "kept answer", SINCE + 4 * SEC
+        self.set_result("", SINCE + 5 * SEC)
+        self.status = "idle"
+        status, text, _ = self.wait()
+        self.assertEqual((status, text), ("done", "kept answer"))
+
+    def assert_waits_for_the_new_result(self):
+        self.status = "idle"
+        self.clock.at(20, lambda: self.set_result("new", SINCE + 30 * SEC))
+        status, text, _ = self.wait()
+        self.assertEqual((status, text), ("done", "new"))
+        self.assertGreaterEqual(self.clock.now, 20)
+
+    def test_kept_mark_does_not_return_another_result_from_before_the_relaunch(self):
+        self.meta.update(relaunched_at_ns=SINCE + 10 * SEC, relaunch_kept_result_ns=SINCE + 5 * SEC)
+        self.set_result("other", SINCE + 6 * SEC)
+        self.assert_waits_for_the_new_result()
+
+    def test_kept_result_older_than_a_later_prompt_is_not_done(self):
+        self.meta.update(last_prompt_at_ns=SINCE + 12 * SEC, relaunched_at_ns=SINCE + 10 * SEC,
+                         relaunch_kept_result_ns=SINCE + 5 * SEC)
+        self.set_result("kept", SINCE + 5 * SEC)
+        self.assert_waits_for_the_new_result()
+
+    def test_transcript_text_from_before_the_relaunch_is_not_taken(self):
+        self.meta["relaunched_at_ns"] = SINCE + 10 * SEC
+        self.last_text, self.last_text_at = "old answer", SINCE + 5 * SEC
+        self.status = "idle"
+        status, text, _ = self.wait()
+        self.assertEqual((status, text), ("no_result", None))
+
+    def test_waiter_from_before_the_switch_sends_the_pending_prompt_once(self):
+        self.set_result("bg running", SINCE + SEC, background_tasks=["b1"])
+        self.relaunch_at(3, pending_switch_prompt={"text": "relaunch prompt", "at_ns": SINCE + 3 * SEC})
+
+        def answer():
+            t = self.clock.now + 2
+            self.clock.at(t, lambda: self.set_result("new", SINCE + int(t * SEC)))
+            self.clock.at(t, lambda: setattr(self, "status", "idle"))
+        self.on_send = answer
+        status, text, _ = self.wait(timeout=600)
+        self.assertEqual((status, text), ("done", "new"))
+        self.assertEqual(self.sent, ["relaunch prompt"])
+        self.assertIsNone(self.disk["pending_switch_prompt"])
+
+    def test_background_note_does_not_hang_the_wait_after_a_switch(self):
+        self.set_result("bg running", SINCE + SEC, background_tasks=["b1"])
+        self.relaunch_at(3, last_prompt_at_ns=SINCE + 3 * SEC + 1)
+        status, _, _ = self.wait(timeout=600)
+        self.assertEqual(status, "no_result")
+        self.assertLess(self.clock.now, 100)
+        self.assertEqual(self.sent, [])
+
+    def test_pending_prompt_is_not_sent_while_the_agent_works(self):
+        self.disk = dict(self.meta, relaunched_at_ns=SINCE, pending_switch_prompt={"text": "p", "at_ns": SINCE})
+        self.clock.at(5, lambda: self.set_result("final", SINCE + 6 * SEC))
+        status, text, _ = self.wait()
+        self.assertEqual((status, text), ("done", "final"))
+        self.assertEqual(self.sent, [])
+
+    def test_switch_failed_reports_dead_with_a_hint(self):
+        self.status = None
+        self.disk = dict(self.meta, switch_failed={"error": "boom", "at_ns": SINCE + SEC, "target_config_dir": ""})
+        status, text, extra = self.wait()
+        self.assertEqual((status, text), ("dead", None))
+        self.assertEqual(extra["hint"], "relaunch on the target profile failed: boom; its sub-agents were left "
+                                        "running; resume it by hand with claude --resume s1")
+
+    def test_switch_failed_null_is_a_plain_death(self):
+        self.status = None
+        self.disk = dict(self.meta, switch_failed=None)
+        status, _, extra = self.wait()
+        self.assertEqual(status, "dead")
+        self.assertEqual(extra["hint"], "agent exited")
+
     def test_settle_window_comes_from_the_env(self):
         self.entry("queue-operation", SINCE + SEC, operation="enqueue")
         self.set_result("final", SINCE + 5 * SEC)
@@ -392,6 +526,174 @@ class PromptWatchdogTest(unittest.TestCase):
                 self.wait()
                 self.assertEqual(self.prompts(), [])
                 self.assertEqual(self.resent_logs(), [])
+
+
+class InteractiveSwitchTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.meta = {"id": "o1", "pane_id": "p1", "session_id": "s1", "interactive": True,
+                     "last_prompt_at_ns": SINCE}
+        self.disk = dict(self.meta)
+        self.status = None
+        self.closed = []
+        self.sent = []
+        self.done = None
+        patches = {
+            "time": self.clock,
+            "fresh_done": lambda _m, since: self.done if self.done and self.done["at_ns"] > since else None,
+            "agent_info": lambda _aid: None if self.status is None else {"agent_status": self.status,
+                                                                          "pane_id": "p1"},
+            "switching": lambda _aid: False,
+            "pane_exists": lambda _p: False,
+            "update_meta": lambda _id, base=None, **f: dict(base or {}, **f),
+            "disk_meta": lambda _m: dict(self.disk),
+            "screen": lambda _m, **_k: "",
+            "close_tree": lambda aid, force=True, keep_failed=False: self.closed.append(aid) or [],
+            "take_meta_field": self.take_field,
+            "send_prompt": self.send_prompt,
+            "turn_api_error": lambda _m: None,
+            "prompt_watchdog": lambda _m, _s: True,
+            "notify_waiting": lambda _m, _k: None,
+            "log": lambda _m: None,
+        }
+        for name, value in patches.items():
+            p = mock.patch.object(waiting, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def take_field(self, _aid, key):
+        value, self.disk[key] = self.disk.get(key), None
+        return value
+
+    def send_prompt(self, meta, text):
+        self.sent.append(text)
+        meta["last_prompt_at_ns"] = self.disk["last_prompt_at_ns"] = self.clock.time_ns()
+        self.status = "working"
+        return meta, "working", {}
+
+    def test_switch_failed_is_dead_without_closing_the_children(self):
+        self.disk["switch_failed"] = {"error": "boom", "at_ns": SINCE + SEC, "target_config_dir": ""}
+        status, _, extra = waiting.wait_interactive(self.meta, 30)
+        self.assertEqual(status, "dead")
+        self.assertEqual(self.closed, [])
+        self.assertIn("relaunch on the target profile failed: boom", extra["hint"])
+        self.assertIn("claude --resume s1", extra["hint"])
+
+    def test_switch_failed_null_or_older_than_the_turn_cascades_as_before(self):
+        for failed in (None, {"error": "old", "at_ns": SINCE - SEC, "target_config_dir": ""}):
+            with self.subTest(failed=failed):
+                self.closed.clear()
+                self.disk["switch_failed"] = failed
+                status, _, extra = waiting.wait_interactive(dict(self.meta), 30)
+                self.assertEqual(status, "dead")
+                self.assertEqual(self.closed, ["o1"])
+                self.assertEqual(extra["hint"], "tab/pane was closed")
+
+    def test_pending_prompt_is_sent_to_an_idle_agent_and_old_done_is_ignored(self):
+        self.status = "idle"
+        self.meta["relaunched_at_ns"] = SINCE + 10 * SEC
+        self.disk = dict(self.meta, pending_switch_prompt={"text": "relaunch prompt", "at_ns": SINCE + 10 * SEC})
+        self.done = {"status": "approved", "at_ns": SINCE + 5 * SEC}
+
+        def finish():
+            self.done = {"status": "rejected", "at_ns": self.clock.time_ns()}
+        self.clock.at(20, finish)
+        status, _, extra = waiting.wait_interactive(self.meta, 60)
+        self.assertEqual((status, extra["done"]["status"]), ("done", "rejected"))
+        self.assertEqual(self.sent, ["relaunch prompt"])
+
+
+class SwitchPromptTakeTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="herdr-take-test-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        env = mock.patch.dict(os.environ, {"HERDR_AGENT_ROOT": str(self.dir)}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        (self.dir / "a1").mkdir()
+        self.meta = {"id": "a1", "last_prompt_at_ns": SINCE, "relaunched_at_ns": SINCE,
+                     "pending_switch_prompt": {"text": "relaunch prompt", "at_ns": SINCE}}
+        (self.dir / "a1" / "meta.json").write_text(json.dumps(self.meta), encoding="utf-8")
+        self.sent = []
+        self.lock = threading.Lock()
+        self.outcome = "working"
+
+        def send(meta, text):
+            with self.lock:
+                self.sent.append(text)
+            return meta, self.outcome, {}
+        for name, value in {"send_prompt": send, "log": lambda _m: None}.items():
+            p = mock.patch.object(waiting, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def disk(self):
+        return json.loads((self.dir / "a1" / "meta.json").read_text(encoding="utf-8"))
+
+    def test_concurrent_waiters_send_the_prompt_once(self):
+        n = 8
+        barrier = threading.Barrier(n)
+        out = []
+
+        def waiter():
+            meta = dict(self.meta)
+            fresh = waiting.disk_meta(meta)
+            barrier.wait()
+            out.append(waiting.deliver_switch_prompt(meta, fresh))
+        threads = [threading.Thread(target=waiter) for _ in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(self.sent, ["relaunch prompt"])
+        self.assertEqual(sorted(map(repr, out)), sorted([repr(("working", {}))] + [repr(None)] * (n - 1)))
+        self.assertIsNone(self.disk()["pending_switch_prompt"])
+        self.assertIsNone(results.take_meta_field("a1", "pending_switch_prompt"))
+
+    def test_busy_agent_keeps_the_prompt_for_the_next_try(self):
+        self.outcome = "busy"
+        self.assertEqual(waiting.deliver_switch_prompt(dict(self.meta), self.disk())[0], "busy")
+        self.assertEqual(self.disk()["pending_switch_prompt"]["text"], "relaunch prompt")
+        self.outcome = "working"
+        self.assertEqual(waiting.deliver_switch_prompt(dict(self.meta), self.disk())[0], "working")
+        self.assertIsNone(waiting.deliver_switch_prompt(dict(self.meta), self.disk()))
+        self.assertEqual(self.sent, ["relaunch prompt", "relaunch prompt"])
+
+    def test_null_pending_prompt_sends_nothing(self):
+        meta = dict(self.meta, pending_switch_prompt=None)
+        (self.dir / "a1" / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        self.assertIsNone(waiting.deliver_switch_prompt(meta, self.disk()))
+        self.assertEqual(self.sent, [])
+
+
+class OrphanSwitchFailedTest(unittest.TestCase):
+    def setUp(self):
+        failed = {"error": "boom", "at_ns": SINCE, "target_config_dir": ""}
+        self.metas = {
+            "o": {"id": "o"},
+            "f": {"id": "f", "parent_agent_id": "o", "switch_failed": failed},
+            "g": {"id": "g", "parent_agent_id": "f"},
+            "h": {"id": "h", "parent_agent_id": "o"},
+        }
+        p = mock.patch.object(waiting, "iter_metas", lambda: iter(self.metas.items()))
+        p.start()
+        self.addCleanup(p.stop)
+        for name, value in {"switching": lambda _a: False, "agent_info": lambda _a: None,
+                            "pane_exists": lambda _p: False}.items():
+            p = mock.patch.object(waiting, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_descendants_keep_the_subtree_of_a_failed_switch(self):
+        self.assertEqual([m["id"] for m in waiting.descendants("o")], ["g", "f", "h"])
+        self.assertEqual([m["id"] for m in waiting.descendants("o", keep_failed=True)], ["h"])
+
+    def test_parent_with_a_failed_switch_is_not_gone(self):
+        self.assertFalse(waiting.parent_gone(self.metas["g"], self.metas))
+        self.metas["f"]["closed"] = True
+        self.assertFalse(waiting.parent_gone(self.metas["g"], self.metas))
+        self.metas["f"]["switch_failed"] = None
+        self.assertTrue(waiting.parent_gone(self.metas["g"], self.metas))
 
 
 class SettledTest(unittest.TestCase):

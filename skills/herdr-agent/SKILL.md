@@ -219,7 +219,7 @@ separate notifications and outputs.
 | 6 | no_result | the agent went idle without a final message. `$HA screen <id>`, then decide |
 | 7 | api_error | the turn ended on a Claude Code API error ("API Error: …", e.g. the computer slept or the connection dropped), not a result. If the session was still alive, the CLI already sent one automatic `continue`; exit 7 means that turn also ended on an API error or the continue could not be delivered (see stderr). The tab and files are kept. Resume with `$HA send <id> --prompt continue --wait --close` (or, if the tab is gone, `claude --resume <session id>` in the agent's cwd, prefixed with `CLAUDE_CONFIG_DIR=<dir>` when stderr shows one). Never treat it as the agent's answer |
 | 1 | error/busy | read stderr. `busy` means the agent is mid-turn: wait before sending |
-| 2 | usage | fix the command line |
+| 2 | usage | fix the command line. Also: `a profile switch of this session tree is in progress`: this tree is being moved to another Claude profile; you will be relaunched and get a prompt, run the command again after it |
 | 130 | interrupted | the agent keeps running in its tab; resume with `$HA wait <id>` |
 
 Never approve permission dialogs or folder-trust dialogs on your own judgment.
@@ -263,10 +263,26 @@ and artifacts).
 
 `herdr-agent switch-profile --root <sid> --config-dir <dir> [--target-name <name>] [--check] [--json]` is run by
 claude-profiles' `/switch-profile` worker, never by an agent. It relaunches every live agent of the root session's tree,
-deepest first, on another Claude profile with the same session id (exit 0 fine, 1 some failed, 2 usage, 3 refused:
-an untrusted cwd in the target profile or another switch running). If you were relaunched this way you get one prompt
-saying so: follow it, and run `$HA wait <id>` again in the background for the live sub-agents listed in your session
-context. While an agent is being switched (`<agent dir>/switching.json`), `wait` keeps waiting instead of returning exit 5.
+deepest first, on another Claude profile with the same session id (exit 0 fine, 1 some failed, 2 usage, 8 refused:
+an untrusted cwd in the target profile or another switch running; 3 is `blocked` elsewhere and not used here).
+Flags beyond the above: `--hold-pid PID` (the tree marker belongs to that pid and stays after the command ends),
+`--release` (only removes the root's tree marker; `--config-dir` is then optional), `--working-timeout S`.
+While the command runs, `<state>/switching/<root sid>.json` is the tree marker (valid while its pid is alive with the
+same start time and it is under 3 hours old): `$HA run`/`spawn` from a session still on another profile exit 2
+(`a profile switch of this session tree is in progress`); run it again after the relaunch prompt.
+If you were relaunched this way you get one prompt saying so: follow it, and run `$HA wait <id>` again in the
+background for the live sub-agents listed in your session context. While an agent is being switched
+(`<agent dir>/switching.json`), `wait` keeps waiting instead of returning exit 5.
+
+`--json` has `switched`, `skipped`, `failed`, `untrusted` and `live` (agents still alive after the run). A `failed`
+entry with `"fallback": "previous profile"` is alive on the old profile; with `"dead": true` neither profile started
+and `meta.json` has `switch_failed`, so a parent's `wait` returns exit 5 without closing the tree (resume by hand with
+`claude --resume <session id>`). A `switched` entry with `"prompt": "pending (blocked on a dialog)"` was relaunched onto
+a dialog: its tab is kept and the prompt (`pending_switch_prompt` in `meta.json`) is sent once by the next `wait` when
+the agent is idle. `wait` also never returns a result written before `relaunched_at_ns`, except the kept result: `relaunch_kept_result_ns` in `meta.json` (set by every relaunch that returns `running`/`blocked`) is the `written_at_ns` of the fresh uncollected result a non-interactive agent already held for its current prompt when it was relaunched without a prompt, otherwise `null`; that result is returned as the answer to the current prompt, and a later prompt hides it again. On a relaunch error the agent is
+relaunched once on its previous profile before it is reported. A SIGTERM to `switch-profile` (exit 143) after it told
+an agent's old claude to exit and before that agent's relaunch ended also gives that agent `switch_failed`, so its
+parent's `wait` treats it the same way.
 
 ## Writing the prompt
 

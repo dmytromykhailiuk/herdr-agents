@@ -263,7 +263,7 @@ def _prepare_agent_dir(rec, env, log):
     return d, write_settings(d)
 
 
-def relaunch(rec, pane, snap, log):
+def relaunch(rec, pane, snap, log, close_old=True, out=None):
     sid = rec["session_id"]
     env = {str(k): str(v) for k, v in (rec.get("env") or {}).items()}
     if rec.get("claude_config_dir"):
@@ -291,7 +291,10 @@ def relaunch(rec, pane, snap, log):
     new_tab = (res.get("tab") or {}).get("tab_id")
     new_pane = (res.get("root_pane") or {}).get("pane_id")
     new_ws = (res.get("tab") or {}).get("workspace_id") or workspace
-    _close_pane(pane, snap, log)
+    if out is not None:
+        out.update(pane_id=new_pane, tab_id=new_tab, workspace_id=new_ws, cwd=cwd)
+    if close_old:
+        _close_pane(pane, snap, log)
 
     claude_args = ["--resume", sid]
     if settings_path:

@@ -27,6 +27,7 @@ DEFAULTS = {
     "agents": {},
     "plugins": [],
     "agent_start_error": None,
+    "agent_start_error_times": 0,
     "start_blocked": False,
     "shell_ready_after": 0,
     "auto_result": True,
@@ -466,6 +467,9 @@ def cmd_agent_start(state, args):
     pane = find_pane(state, v.get("--pane", ""))
     if state["agent_start_error"]:
         raise Fail(**state["agent_start_error"])
+    if state["agent_start_error_times"] > 0:
+        state["agent_start_error_times"] -= 1
+        raise Fail("agent_start_failed", f"agent {name} failed to start (fake one-shot error)")
     if any(p.get("agent_name") == name for p in state["panes"].values()):
         raise Fail("agent_name_taken", f"agent name {name} is already in use")
     if not shell_is_ready(pane) or pane.get("process_argv"):

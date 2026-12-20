@@ -6,7 +6,7 @@ import sys
 import time
 import unittest
 
-from _base import CLI, IsolatedTestCase
+from _base import CLI, LIB, IsolatedTestCase
 from _t1base import T1TestCase
 
 
@@ -543,6 +543,75 @@ class LaunchesIntegrationTest(CliTestCase):
         self.assertTrue((self.state_dir / "cli.json").exists())
         self.run_cli("close", aid, env=self.henv)
         self.assertFalse(rec_path.exists())
+
+
+class TreeSwitchRefusalTest(CliTestCase):
+    ROOT = "sess-root"
+
+    def setUp(self):
+        super().setUp()
+        self.target = self.root / "personal"
+        self.target.mkdir()
+        self.henv = self.herdr_env(CLAUDE_CODE_SESSION_ID=self.ROOT)
+        self.path = self.state_dir / "switching" / f"{self.ROOT}.json"
+        sys.path.insert(0, str(LIB))
+        from herdragent import results
+        self.marker = {"root_session_id": self.ROOT, "target_config_dir": str(self.target),
+                       "started_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+                       "by_pid": os.getpid(), "by_pid_start": results.pid_start(os.getpid())}
+
+    def write_marker(self, doc=None, text=None):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(text if text is not None else json.dumps(doc or self.marker), encoding="utf-8")
+
+    def assert_refused(self, env):
+        r = self.run_cli("run", "worker", "--prompt", "x", env=env)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn(f"a profile switch of this session tree is in progress (to {self.target})", r.stderr)
+        self.assertIn("run this command again after the relaunch prompt", r.stderr)
+        self.assertEqual(self.agent_dirs(), [])
+        self.assertFalse([c for c in self.fake_calls() if c[:2] == ["tab", "create"]])
+
+    def test_run_on_the_old_profile_is_refused(self):
+        self.write_marker()
+        self.assert_refused(self.henv)
+        self.assert_refused(self.herdr_env(HERDR_ROOT_SESSION_ID=self.ROOT, CLAUDE_CODE_SESSION_ID="child-sess"))
+
+    def test_run_on_the_target_profile_passes(self):
+        self.write_marker()
+        env = self.herdr_env(CLAUDE_CODE_SESSION_ID=self.ROOT, CLAUDE_CONFIG_DIR=str(self.target))
+        r = self.run_cli("run", "worker", "--prompt", "x", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_default_profile_target(self):
+        self.write_marker(dict(self.marker, target_config_dir=""))
+        r = self.run_cli("run", "worker", "--prompt", "x", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_cli("run", "worker", "--prompt", "x",
+                         env=self.herdr_env(CLAUDE_CODE_SESSION_ID=self.ROOT, CLAUDE_CONFIG_DIR=str(self.target)))
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_other_tree_is_not_refused(self):
+        self.write_marker()
+        r = self.run_cli("run", "worker", "--prompt", "x", env=self.herdr_env(CLAUDE_CODE_SESSION_ID="other-root"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_invalid_markers_do_not_block(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        cases = {
+            "corrupt": "{not json",
+            "empty": "",
+            "foreign root": json.dumps(dict(self.marker, root_session_id="other")),
+            "dead pid": json.dumps(dict(self.marker, by_pid=dead.pid)),
+            "reused pid": json.dumps(dict(self.marker, by_pid_start="Mon Jan  1 00:00:00 2001")),
+            "stale": json.dumps(dict(self.marker, started_at="2000-01-01T00:00:00+00:00")),
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                self.write_marker(text=text)
+                r = self.run_cli("run", "worker", "--prompt", "x", env=self.henv)
+                self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class ReviewDoneTest(T1TestCase):

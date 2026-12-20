@@ -142,6 +142,85 @@ class SwitchProfileFlowTest(SwitchCase):
         self.assertFalse(self.tab_exists(child_tab))
         self.assertEqual(self.meta(child)["closed_by"], f"cascade:{orch}")
 
+    def seed_meta(self, aid, **fields):
+        path = self.agent_root / aid / "meta.json"
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        meta.update(fields)
+        path.write_text(json.dumps(meta), encoding="utf-8")
+
+    def switch_failed(self, at_ns=None):
+        return {"error": "agent start failed: boom", "at_ns": at_ns or time.time_ns(), "target_config_dir": ""}
+
+    def test_pending_switch_prompt_is_sent_once_to_two_waiters(self):
+        aid = self.spawn("worker")
+        self.assertTrue((self.agent_root / aid / "result.json").exists())
+        now = time.time_ns()
+        self.seed_meta(aid, relaunched_at_ns=now, pending_switch_prompt={"text": "relaunch prompt", "at_ns": now})
+        n = len(self.calls())
+        env = dict(self.henv, **SHORT_SUBMIT)
+        waiters = [self.waiter(aid, "--json", "--timeout", "40", env=env) for _ in range(2)]
+        for proc in waiters:
+            res = self.communicate(proc, timeout=60)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.json()["result"], "RESULT: relaunch prompt")
+        self.assertEqual(self.prompts_since(n, aid), ["relaunch prompt"])
+        self.assertIsNone(self.meta(aid)["pending_switch_prompt"])
+
+    def test_relaunched_child_without_a_prompt_does_not_return_its_old_result(self):
+        aid = self.spawn("worker")
+        self.assertTrue((self.agent_root / aid / "result.json").exists())
+        self.seed_meta(aid, relaunched_at_ns=time.time_ns(), pending_switch_prompt=None)
+        r = self.run_cli("wait", aid, "--json", "--timeout", "4", env=self.henv, timeout=40)
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertEqual(r.json()["status"], "timeout")
+
+    def test_switch_failed_agent_is_dead_and_its_children_are_kept(self):
+        orch, child = self.tree()
+        child_tab = self.meta(child)["tab_id"]
+        self.seed_meta(orch, switch_failed=self.switch_failed())
+        self.kill_tab(orch)
+        r = self.run_cli("wait", orch, "--json", env=self.henv, timeout=40)
+        self.assertEqual(r.returncode, 5, r.stderr)
+        doc = r.json()
+        self.assertEqual(doc["status"], "dead")
+        self.assertEqual(doc["hint"], "relaunch on the target profile failed: agent start failed: boom; its "
+                                      "sub-agents were left running; resume it by hand with claude --resume "
+                                      f"{self.meta(orch)['session_id']}")
+        self.assertTrue(self.tab_exists(child_tab))
+        self.assertFalse(self.meta(child).get("closed"))
+        r = self.run_cli("gc", "--orphans", "--older-than", "1000", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.tab_exists(child_tab))
+        self.assertFalse(self.meta(child).get("closed"))
+
+    def test_orphan_sweep_of_a_dead_grandparent_keeps_the_failed_subtree(self):
+        top = self.spawn("planner", "--kind", "planner")
+        orphan = self.spawn("research", "--kind", "research", env=self.agent_env(top))
+        failed = self.spawn("repro", "--kind", "reproducer", env=self.agent_env(orphan))
+        self.fake_set(auto_result=False)
+        child = self.spawn("explore", "--kind", "readonly", env=self.agent_env(failed))
+        child_tab = self.meta(child)["tab_id"]
+        self.seed_meta(failed, switch_failed=self.switch_failed())
+        self.kill_tab(failed)
+        self.kill_tab(top)
+        r = self.run_cli("gc", "--orphans", "--older-than", "1000", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.meta(orphan)["closed_by"], "orphan")
+        self.assertFalse(self.meta(failed).get("closed"))
+        self.assertTrue(self.tab_exists(child_tab))
+        self.assertFalse(self.meta(child).get("closed"))
+
+    def test_switch_failed_null_is_like_no_field(self):
+        orch, child = self.tree()
+        child_tab = self.meta(child)["tab_id"]
+        self.seed_meta(orch, switch_failed=None, pending_switch_prompt=None)
+        self.kill_tab(orch)
+        r = self.run_cli("wait", orch, "--json", env=self.henv, timeout=40)
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertEqual(r.json()["hint"], "tab/pane was closed")
+        self.assertFalse(self.tab_exists(child_tab))
+        self.assertEqual(self.meta(child)["closed_by"], f"cascade:{orch}")
+
 
 if __name__ == "__main__":
     unittest.main()

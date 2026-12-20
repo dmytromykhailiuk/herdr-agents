@@ -4,7 +4,7 @@ import unittest
 
 from test_switch_profile import FAST, ROOT_SID, SwitchCase
 
-RESULT_KEYS = ("switched", "skipped", "failed", "untrusted")
+RESULT_KEYS = ("switched", "skipped", "failed", "untrusted", "live")
 
 
 def consumer_argv(config_dir, target, check):
@@ -25,12 +25,12 @@ class SwitchProfileContractTest(SwitchCase):
         for key in RESULT_KEYS:
             self.assertIsInstance(doc.get(key), list, key)
 
-    def test_no_agents_has_all_four_list_keys(self):
+    def test_no_agents_has_all_list_keys(self):
         for check in (True, False):
             with self.subTest(check=check):
                 r = self.call("", "personal", check)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(r.json(), {"switched": [], "skipped": [], "failed": [], "untrusted": []})
+                self.assertEqual(r.json(), {"switched": [], "skipped": [], "failed": [], "untrusted": [], "live": []})
 
     def test_live_agent_entry_has_id_and_session_id(self):
         aid = self.spawn("worker")
@@ -44,6 +44,7 @@ class SwitchProfileContractTest(SwitchCase):
         self.assertEqual(entry["id"], aid)
         self.assertEqual(entry["session_id"], meta["session_id"])
         self.assertIsInstance(entry["id"], str)
+        self.assertEqual(doc["live"], [aid])
 
     def test_check_lists_same_agent_without_changes(self):
         aid = self.spawn("worker")
@@ -69,14 +70,14 @@ class SwitchProfileContractTest(SwitchCase):
         self.assertEqual([e["id"] for e in doc["switched"]], [aid])
         self.assertEqual(self.launch_record(aid)["env"]["CLAUDE_CONFIG_DIR"], str(self.personal))
 
-    def test_untrusted_cwd_exits_3_and_lists_cwd(self):
+    def test_untrusted_cwd_exits_8_and_lists_cwd(self):
         aid = self.spawn("worker")
         (self.home / ".claude.json").write_text(json.dumps({"projects": {}}), encoding="utf-8")
         before_rec = self.launch_record(aid)
         for check in (True, False):
             with self.subTest(check=check):
                 r = self.call("", "personal", check)
-                self.assertEqual(r.returncode, 3, r.stderr)
+                self.assertEqual(r.returncode, 8, r.stderr)
                 doc = r.json()
                 self.assert_schema(doc)
                 self.assertIn(str(self.root), doc["untrusted"])
@@ -88,11 +89,46 @@ class SwitchProfileContractTest(SwitchCase):
         cases = {
             "unknown flag": ["switch-profile", "--root", ROOT_SID, "--config-dir", "", "--bogus", "--json"],
             "missing root": ["switch-profile", "--config-dir", "", "--target-name", "personal", "--json"],
+            "missing config dir": ["switch-profile", "--root", ROOT_SID, "--json"],
+            "bad working timeout": ["switch-profile", "--root", ROOT_SID, "--config-dir", "", "--working-timeout",
+                                    "x"],
+            "bad hold pid": ["switch-profile", "--root", ROOT_SID, "--config-dir", "", "--hold-pid", "x"],
         }
         for name, argv in cases.items():
             with self.subTest(name):
                 r = self.run_cli(*argv, env=self.henv)
                 self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_new_flags(self):
+        sleeper = self.sleeper()
+        r = self.run_cli(*consumer_argv("", "personal", False), "--hold-pid", str(sleeper.pid),
+                         "--working-timeout", "30", env=self.henv, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_schema(r.json())
+        self.assertTrue(self.tree_marker().exists())
+        r = self.run_cli("switch-profile", "--root", ROOT_SID, "--release", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertFalse(self.tree_marker().exists())
+        r = self.run_cli("switch-profile", "--root", ROOT_SID, "--release", "--json", env=self.henv)
+        self.assertEqual((r.returncode, r.json()), (0, {"released": ROOT_SID}))
+        help_text = self.run_cli("switch-profile", "--help", env=self.henv).stdout
+        for flag in ("--hold-pid", "--release", "--working-timeout"):
+            self.assertIn(flag, help_text)
+
+    def test_failed_entries_carry_fallback_or_dead(self):
+        aid = self.spawn("worker")
+        (self.agent_root / aid / "result.json").unlink()
+        self.fake_set(agent_start_error_times=1)
+        doc = self.call("", "personal").json()
+        self.assert_schema(doc)
+        self.assertEqual([(e["id"], e["fallback"]) for e in doc["failed"]], [(aid, "previous profile")])
+        self.assertIsInstance(doc["failed"][0]["error"], str)
+        self.assertEqual(doc["live"], [aid])
+        self.fake_set(agent_start_error={"code": "boom", "message": "kaput"})
+        doc = self.call("", "personal").json()
+        self.assertEqual([(e["id"], e["dead"]) for e in doc["failed"]], [(aid, True)])
+        self.assertEqual(doc["live"], [])
 
     def test_empty_config_dir_means_unset(self):
         aid = self.spawn("worker", env=self.herdr_env(CLAUDE_CODE_SESSION_ID=ROOT_SID,

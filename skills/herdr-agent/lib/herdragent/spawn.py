@@ -14,8 +14,8 @@ from . import artifacts, core, policy, roles, worktree
 from .core import EXIT_BLOCKED, EXIT_USAGE, die, log
 from .herdr import (HerdrError, agent_info, herdr, pane_tab, screen, start_watchdog, tab_focused,
                     wait_shell_ready)
-from .results import (agent_dir, cli_ref, meta_config_dir, read_result, save_meta, switching, transcript_path_for,
-                      update_meta)
+from .results import (agent_dir, cli_ref, meta_config_dir, norm_config, read_result, save_meta, switching,
+                      transcript_path_for, tree_switching, update_meta)
 from .roles import sanitize_role
 from .sessions import current_socket
 from .trust import claude_invocation, ensure_trusted
@@ -173,6 +173,18 @@ def want_focus(mode, ptab):
     return mode == "always"
 
 
+def refuse_during_tree_switch(root_session_id):
+    doc = tree_switching(root_session_id)
+    if doc is None:
+        return
+    target = doc.get("target_config_dir") or ""
+    if norm_config(os.environ.get("CLAUDE_CONFIG_DIR", "")) == norm_config(target):
+        return
+    die(f"a profile switch of this session tree is in progress (to {target or 'the default profile'}); this "
+        f"session will be relaunched on the new profile; run this command again after the relaunch prompt",
+        EXIT_USAGE)
+
+
 def do_spawn(args, prompt):
     require_herdr()
     depth = core.agent_depth()
@@ -183,6 +195,7 @@ def do_spawn(args, prompt):
     if not os.path.isdir(cwd):
         die(f"cwd does not exist: {cwd}", EXIT_USAGE)
     root_session_id = os.environ.get("HERDR_ROOT_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    refuse_during_tree_switch(root_session_id)
     requested_cwd = cwd
     cwd = worktree.redirect(cwd, root_session_id)
     if not ensure_trusted(cwd):
