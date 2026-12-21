@@ -88,7 +88,7 @@ def live_children(payload, env):
 def children_context(children, cli):
     listed = ", ".join(f"{m['id']} ({m.get('role') or '?'}, {m.get('status') or '?'})" for m in children)
     return (f"Live sub-agents of this session (their background waits ended with the previous process): {listed}; "
-            f'run "{cli} wait <id>" in the background to collect each result.')
+            f'run "{cli} wait <id> --close" in the background to collect each result.')
 
 
 def inject_resume(payload, env, cli):

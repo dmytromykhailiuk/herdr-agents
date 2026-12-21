@@ -146,7 +146,8 @@ def trusted_ancestor(projects, key):
         if parent == path:
             return None
         path = parent
-        if path != home and (projects.get(path) or {}).get("hasTrustDialogAccepted"):
+        entry = projects.get(path)
+        if path != home and isinstance(entry, dict) and entry.get("hasTrustDialogAccepted"):
             return path
 
 
@@ -186,6 +187,26 @@ def grant_trust(config, key, attempts=2):
                 os.unlink(tmp)
             return False
     return False
+
+
+def inheritable_parent(cwd, config_dir):
+    if not auto_trust_enabled():
+        return None
+    data = _read_json(profile_config_path(config_dir))
+    projects = data.get("projects") if data else None
+    if not isinstance(projects, dict):
+        return None
+    return trusted_ancestor(projects, os.path.realpath(cwd))
+
+
+def grant_in_profile(cwd, config_dir):
+    parent = inheritable_parent(cwd, config_dir)
+    path = os.path.realpath(cwd)
+    if not parent or not grant_trust(profile_config_path(config_dir), path) \
+            or not trusted_in_profile(cwd, config_dir):
+        return False
+    log(f"auto-trusted {path} (parent {parent} is trusted)")
+    return True
 
 
 MCP_LISTS = ("enabledMcpjsonServers", "disabledMcpjsonServers")

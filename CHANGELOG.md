@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.4 - 2026-12-21
+
+- `switch-profile` no longer refuses a sub-agent folder that needs its own trust entry (`.mcp.json` or MCP pre-approval in `.claude/settings.local.json`) when a parent is trusted in the target profile: the real run writes the entry for exactly that folder into the profile's `.claude.json` (backup `.claude.json.herdr-agent.bak`, log `auto-trusted <cwd> (parent <parent> is trusted)`). `--check` writes nothing; the home folder does not count as a parent; `HERDR_AGENT_AUTO_TRUST=off` turns the write off; a failed write is the usual refusal (exit 8, `untrusted`). The JSON keys and exit codes are unchanged.
+- The hints after a relaunch (the `resume` session context, the three switch prompts and the "Profile switch" section of the skill) now advise `herdr-agent wait <id> --close`, so a finished agent's tab is closed even though the profile switch ended the original `run`. The defaults of `wait` and `send --wait` are unchanged.
+
 ## 0.6.3 - 2026-12-20
 
 Integration stays 3.

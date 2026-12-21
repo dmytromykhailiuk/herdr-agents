@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import unittest
 
@@ -83,6 +84,91 @@ class SwitchProfileContractTest(SwitchCase):
                 self.assertIn(str(self.root), doc["untrusted"])
                 self.assertEqual(doc["switched"], [])
         self.assertEqual(self.launch_record(aid), before_rec)
+        self.assertFalse((self.agent_root / aid / "switching.json").exists())
+
+    def mcp_folder(self, name, settings=True):
+        path = self.root / "parent" / name
+        (path / ".claude").mkdir(parents=True)
+        if settings:
+            (path / ".claude" / "settings.local.json").write_text(json.dumps({"enableAllProjectMcpServers": True}),
+                                                                  encoding="utf-8")
+        else:
+            (path / ".mcp.json").write_text("{}", encoding="utf-8")
+        return path
+
+    def spawn_in(self, name, cwd):
+        r = self.run_cli("spawn", name, "--cwd", str(cwd), "--prompt", "hello", env=self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def write_target(self, *trusted):
+        config = self.personal / ".claude.json"
+        data = {"numStartups": 7, "projects": {str(p): {"hasTrustDialogAccepted": True, "allowedTools": ["x"]}
+                                               for p in trusted}}
+        config.write_text(json.dumps(data), encoding="utf-8")
+        return config, data
+
+    def assert_inherits(self, folder):
+        aid = self.spawn_in("worker", folder)
+        config, data = self.write_target(self.root / "parent")
+        before = config.read_bytes()
+        backup = self.personal / ".claude.json.herdr-agent.bak"
+        r = self.call(str(self.personal), "personal", check=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        doc = r.json()
+        self.assertEqual((doc["untrusted"], [e["id"] for e in doc["switched"]]), ([], [aid]))
+        self.assertEqual(config.read_bytes(), before)
+        self.assertFalse(backup.exists())
+        r = self.call(str(self.personal), "personal")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        doc = r.json()
+        self.assertEqual(sorted(doc), sorted(RESULT_KEYS))
+        self.assertEqual((doc["untrusted"], [e["id"] for e in doc["switched"]]), ([], [aid]))
+        data["projects"][str(folder)] = {"hasTrustDialogAccepted": True}
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8")), data)
+        self.assertIn(f"auto-trusted {folder} (parent {self.root / 'parent'} is trusted)", r.stderr)
+        self.assertEqual(self.launch_record(aid)["env"]["CLAUDE_CONFIG_DIR"], str(self.personal))
+
+    def test_mcp_preapproval_folder_inherits_parent_trust(self):
+        self.assert_inherits(self.mcp_folder("repo"))
+
+    def test_mcp_json_folder_inherits_parent_trust(self):
+        self.assert_inherits(self.mcp_folder("repo", settings=False))
+
+    def test_folder_without_trusted_ancestor_blocks_every_grant(self):
+        inheritable = self.mcp_folder("repo")
+        lone = self.root / "lone"
+        lone.mkdir()
+        self.spawn_in("inheritable", inheritable)
+        self.spawn_in("lone", lone)
+        config, _data = self.write_target(self.root / "parent")
+        before = config.read_bytes()
+        for check in (True, False):
+            with self.subTest(check=check):
+                r = self.call(str(self.personal), "personal", check)
+                self.assertEqual(r.returncode, 8, r.stderr)
+                self.assertEqual(r.json()["untrusted"], [str(lone)])
+                self.assertEqual(config.read_bytes(), before)
+                self.assertFalse(self.tree_marker().exists())
+
+    def test_failed_trust_write_refuses(self):
+        folder = self.mcp_folder("repo")
+        aid = self.spawn_in("worker", folder)
+        config, _data = self.write_target(self.root / "parent")
+        before, before_rec, before_meta = config.read_bytes(), self.launch_record(aid), self.meta(aid)
+        n_mut = len(self.fake_calls(mutating=True))
+        os.chmod(self.personal, 0o500)
+        self.addCleanup(os.chmod, self.personal, 0o700)
+        r = self.call(str(self.personal), "personal")
+        self.assertEqual(r.returncode, 8, r.stderr)
+        doc = r.json()
+        self.assert_schema(doc)
+        self.assertEqual((doc["untrusted"], doc["switched"], doc["live"]), ([str(folder)], [], []))
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(len(self.fake_calls(mutating=True)), n_mut)
+        self.assertEqual((self.launch_record(aid), self.meta(aid)), (before_rec, before_meta))
+        self.assertIn(self.meta(aid)["pane_id"], self.fake_panes())
+        self.assertFalse(self.tree_marker().exists())
         self.assertFalse((self.agent_root / aid / "switching.json").exists())
 
     def test_usage_errors_exit_2(self):

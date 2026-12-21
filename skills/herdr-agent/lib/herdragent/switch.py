@@ -13,7 +13,7 @@ from .herdr import HerdrError, agent_info, process_info
 from .results import (SWITCH_PROMPTS, clear_switching, clear_tree_switching, fresh_done, iter_metas, norm_config,
                       read_result, update_meta, write_switching, write_tree_switching)
 from .spawn import send_prompt
-from .trust import is_trusted
+from .trust import grant_in_profile, inheritable_parent, is_trusted
 
 EXIT_REFUSED = EXIT_SWITCH_REFUSED
 EXIT_SIGTERM = 143
@@ -118,13 +118,18 @@ def classify(agents, target):
     return todo, skipped, failed
 
 
+def agent_dirs(todo):
+    return list(dict.fromkeys(filter(None, (rec.get("cwd") or m.get("cwd") for m, rec in todo))))
+
+
 def untrusted_dirs(todo, target):
-    out = []
-    for m, rec in todo:
-        cwd = rec.get("cwd") or m.get("cwd")
-        if cwd and cwd not in out and not is_trusted(cwd, config_dir=target):
-            out.append(cwd)
-    return out
+    return [cwd for cwd in agent_dirs(todo)
+            if not is_trusted(cwd, config_dir=target) and not inheritable_parent(cwd, target)]
+
+
+def trust_dirs(todo, target):
+    return [cwd for cwd in agent_dirs(todo)
+            if not is_trusted(cwd, config_dir=target) and not grant_in_profile(cwd, target)]
 
 
 def agent_state(aid):
@@ -494,6 +499,13 @@ def report(doc, as_json, check):
         print("no live sub-agents to switch")
 
 
+def refuse_untrusted(doc, args):
+    doc["error"] = (f"the target profile does not trust {', '.join(doc['untrusted'])}; run claude there "
+                    f"once with that profile and accept the trust dialog")
+    report(doc, args.json, args.check)
+    return EXIT_REFUSED
+
+
 def run(args):
     target = os.path.abspath(os.path.expanduser(args.config_dir)) if args.config_dir else ""
     label = args.target_name or target or "default"
@@ -507,14 +519,14 @@ def run(args):
         todo, doc["skipped"], doc["failed"] = classify(tree_agents(args.root), target)
         doc["untrusted"] = untrusted_dirs(todo, target)
         if doc["untrusted"]:
-            doc["error"] = (f"the target profile does not trust {', '.join(doc['untrusted'])}; run claude there "
-                            f"once with that profile and accept the trust dialog")
-            report(doc, args.json, args.check)
-            return EXIT_REFUSED
+            return refuse_untrusted(doc, args)
         if args.check:
             doc["switched"] = [{"id": m["id"], "session_id": m["session_id"]} for m, _rec in todo]
             report(doc, args.json, args.check)
             return EXIT_ERR if doc["failed"] else EXIT_OK
+        doc["untrusted"] = trust_dirs(todo, target)
+        if doc["untrusted"]:
+            return refuse_untrusted(doc, args)
         write_tree_switching(args.root, target, args.hold_pid or os.getpid())
         try:
             switch_todo(todo, target, label, doc)

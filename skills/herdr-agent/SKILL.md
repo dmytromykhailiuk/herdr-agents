@@ -265,12 +265,16 @@ and artifacts).
 claude-profiles' `/switch-profile` worker, never by an agent. It relaunches every live agent of the root session's tree,
 deepest first, on another Claude profile with the same session id (exit 0 fine, 1 some failed, 2 usage, 8 refused:
 an untrusted cwd in the target profile or another switch running; 3 is `blocked` elsewhere and not used here).
+A cwd is untrusted when the target profile has no trust for it: no entry for it or a parent, or, for a folder with its
+own `.mcp.json` or MCP pre-approval, no entry of its own and no trusted parent to inherit from (the home folder does not
+count; `HERDR_AGENT_AUTO_TRUST=off` disables inheriting; a failed write also counts). With a trusted parent the switch
+writes the folder's entry itself; `--check` writes nothing.
 Flags beyond the above: `--hold-pid PID` (the tree marker belongs to that pid and stays after the command ends),
 `--release` (only removes the root's tree marker; `--config-dir` is then optional), `--working-timeout S`.
 While the command runs, `<state>/switching/<root sid>.json` is the tree marker (valid while its pid is alive with the
 same start time and it is under 3 hours old): `$HA run`/`spawn` from a session still on another profile exit 2
 (`a profile switch of this session tree is in progress`); run it again after the relaunch prompt.
-If you were relaunched this way you get one prompt saying so: follow it, and run `$HA wait <id>` again in the
+If you were relaunched this way you get one prompt saying so: follow it, and run `$HA wait <id> --close` again in the
 background for the live sub-agents listed in your session context. While an agent is being switched
 (`<agent dir>/switching.json`), `wait` keeps waiting instead of returning exit 5.
 

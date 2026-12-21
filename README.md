@@ -362,10 +362,14 @@ herdr-agent switch-profile --root <root session id> --release
   or keep waiting without acting. An agent that had already finished (a fresh `done.json`, or a fresh `result.json` with
   no background tasks or queued notifications) gets none. On resume the SessionStart hook lists the session's live
   sub-agents (`Live sub-agents of this session (...)`), so an orchestrator knows whom to `wait` for again.
-- Every agent's cwd must be trusted in the target profile's `.claude.json` (an entry for the folder or a parent with
-  `hasTrustDialogAccepted: true`; a folder with its own `.mcp.json` or MCP pre-approval in `.claude/settings.local.json`
-  needs its own entry). Otherwise nothing changes, the command exits 3 and lists the folders under `untrusted`; run
-  `claude` there once with that profile and accept the dialog. Another profile's `.claude.json` is never edited.
+- Every agent's cwd must be trusted in the target profile's `.claude.json`: an entry for the folder or a parent with
+  `hasTrustDialogAccepted: true`. A folder with its own `.mcp.json` or MCP pre-approval in `.claude/settings.local.json`
+  needs its own entry; when a parent is trusted in the target profile, the switch writes that entry itself (for exactly
+  that folder, with a first-time backup `.claude.json.herdr-agent.bak`, logged as `auto-trusted <cwd>`), so the project's
+  MCP servers start without a separate confirmation. The home folder never counts as such a parent, and
+  `HERDR_AGENT_AUTO_TRUST=off` turns the write off. `--check` writes nothing. If any folder is untrusted or the write
+  fails, the switch is refused: the command exits 8 and lists the folders under `untrusted`; run `claude` there once with
+  that profile and accept the dialog. An entry already written stays when the switch stops later.
 - While an agent is switched, `<agent dir>/switching.json` marks it: a parent's `wait` keeps waiting through the relaunch
   (no exit 5, no closing of its tree), and `send`, `keys`, `gc` and orphan sweeps leave it alone. A marker older than
   10 minutes, or one whose switching process is gone, is ignored.
@@ -428,7 +432,7 @@ In `interactive` mode (the default, or without agent-worktree) the context and e
 | `HERDR_AGENTS_RESTORE_MAX_AGE_H` | `168` | Launch records older than this are pruned. |
 | `HERDR_AGENT_MAX_DEPTH` | `2` | Maximum nesting depth of delegated agents. |
 | `HERDR_AGENT_ROOT` | `$TMPDIR/herdr-agents` | Where agent directories live. |
-| `HERDR_AGENT_AUTO_TRUST` | on | `off` stops auto-trusting a nested repo or worktree inside a trusted folder (and inheriting its MCP approvals). |
+| `HERDR_AGENT_AUTO_TRUST` | on | `off` stops auto-trusting a nested repo or worktree inside a trusted folder (and inheriting its MCP approvals), and stops `switch-profile` from writing a trust entry for a subfolder into the target profile. |
 | `HERDR_AGENT_PROMPT_RE` | unset | Extra regex (`re.search` on the stripped last line) that marks a line as a shell prompt, for themes the built-in detection misses (it already knows `➜`, `❯`, `λ`, oh-my-zsh robbyrussell and lines ending in a prompt character). Used when waiting for a new tab's shell before starting an agent and when restoring panes. An invalid regex is logged once and ignored. |
 | `HERDR_AGENT_SUBMIT_DELAYS` | `2,3,5,8,12` | Seconds between checks that a typed prompt was submitted. |
 | `HERDR_AGENT_RESEND_ATTEMPTS` | `2` | How many times a lost prompt (idle agent, empty input box, no user entry in the transcript) is re-sent; `0` turns re-sending off. |

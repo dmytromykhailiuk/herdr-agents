@@ -11,6 +11,7 @@ from test_switch_profile import ROOT_SID, SwitchCase
 sys.path.insert(0, str(LIB))
 
 from herdragent import results  # noqa: E402
+from herdragent.hooks import session_start  # noqa: E402
 
 SHORT_SUBMIT = {"HERDR_AGENT_SUBMIT_DELAYS": "1"}
 KNOB_DEFAULTS = {"agent_start_error": None, "agent_start_error_times": 0, "start_blocked": False,
@@ -326,6 +327,45 @@ class SwitchWaitHandoffFlowTest(SwitchCase):
         res = self.run_cli("wait", aid, "--json", "--timeout", "8", env=self.senv, timeout=60)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(res.json()["result"], "RESULT: finished before the switch")
+
+    def test_every_hint_after_a_relaunch_advises_wait_with_close(self):
+        for key, text in results.SWITCH_PROMPTS.items():
+            with self.subTest(key):
+                self.assertIn("herdr-agent wait <id> --close", text)
+                self.assertNotRegex(text, r"wait <id>(?! --close)")
+        context = session_start.children_context([{"id": "explore-aaa111"}], "herdr-agent")
+        self.assertIn('run "herdr-agent wait <id> --close" in the background', context)
+        self.assertNotRegex(context, r"wait <id>(?! --close)")
+
+    def test_wait_with_close_returns_the_new_result_and_closes_the_new_tab(self):
+        aid = self.spawn("worker")
+        old_tab = self.meta(aid)["tab_id"]
+        self.set_status(aid, "working")
+
+        r = self.switch_personal()
+
+        self.assertEqual(r.returncode, 0, r.stderr)
+        new_tab = self.meta(aid)["tab_id"]
+        self.assertNotEqual(new_tab, old_tab)
+        self.assertTrue(self.tab_exists(new_tab))
+        res = self.run_cli("wait", aid, "--close", "--json", "--timeout", "30", env=self.senv, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        text = results.SWITCH_PROMPTS["working"].format(target="personal")
+        self.assertEqual(res.json()["result"], f"RESULT: {text}")
+        self.assertFalse(self.tab_exists(new_tab))
+        self.assertFalse((self.agent_root / aid).exists())
+
+    def test_wait_with_close_keeps_the_tab_while_the_agent_is_at_a_dialog(self):
+        aid = self.spawn("worker")
+        self.set_status(aid, "working")
+        meta, _text = self.switch_blocked(aid, "working")
+
+        res = self.run_cli("wait", aid, "--close", "--json", "--timeout", "30", env=self.senv, timeout=60)
+
+        self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+        self.assertEqual(res.json()["status"], "blocked")
+        self.assertTrue(self.tab_exists(meta["tab_id"]))
+        self.assertFalse(self.meta(aid).get("closed"))
 
 
 if __name__ == "__main__":

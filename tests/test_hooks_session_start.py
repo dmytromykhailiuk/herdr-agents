@@ -452,7 +452,7 @@ class SessionStartResumeChildrenTest(IsolatedTestCase):
             text,
             "Live sub-agents of this session (their background waits ended with the previous process): "
             "explore-aaa111 (explore, working), planner-bbb222 (planner, blocked); "
-            f'run "{CLI} wait <id>" in the background to collect each result.')
+            f'run "{CLI} wait <id> --close" in the background to collect each result.')
 
     def test_spawn_lists_own_children_only(self):
         self.add_agent("planner-abc123", "planner", "working")

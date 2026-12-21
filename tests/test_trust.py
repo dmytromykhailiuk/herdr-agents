@@ -178,6 +178,59 @@ class AutoTrustTest(AutoTrustCase):
         self.assertTrue(data["projects"][str(self.repo)]["hasTrustDialogAccepted"])
 
 
+class ProfileInheritTest(AutoTrustCase):
+    def setUp(self):
+        super().setUp()
+        self.folder = self.repo / "src"
+        (self.folder / ".mcp.json").write_text("{}", encoding="utf-8")
+        self.profile = str(self.config_dir)
+
+    def assert_refused(self):
+        before = self.config.read_bytes() if self.config.exists() else None
+        self.assertIsNone(trust.inheritable_parent(str(self.folder), self.profile))
+        self.assertFalse(trust.grant_in_profile(str(self.folder), self.profile))
+        self.assertEqual(self.config.read_bytes() if self.config.exists() else None, before)
+        self.assertFalse(Path(f"{self.config}.herdr-agent.bak").exists())
+
+    def test_grant_writes_the_folder_itself_not_the_toplevel(self):
+        self.write(self.base())
+        self.assertFalse(trust.trusted_in_profile(str(self.folder), self.profile))
+        self.assertEqual(trust.inheritable_parent(str(self.folder), self.profile), str(self.parent))
+        with mock.patch.object(trust, "log") as log:
+            self.assertTrue(trust.grant_in_profile(str(self.folder), self.profile))
+        log.assert_called_once_with(f"auto-trusted {self.folder} (parent {self.parent} is trusted)")
+        expected = self.base()
+        expected["projects"][str(self.folder)] = {"hasTrustDialogAccepted": True}
+        self.assertEqual(self.read(), expected)
+        self.assertFalse((self.folder / ".claude").exists())
+
+    def test_opt_out(self):
+        self.write(self.base())
+        with mock.patch.dict(os.environ, {"HERDR_AGENT_AUTO_TRUST": "off"}):
+            self.assert_refused()
+
+    def test_home_dir_does_not_count(self):
+        self.write({"projects": {str(self.parent): {"hasTrustDialogAccepted": True}}})
+        with mock.patch.dict(os.environ, {"HOME": str(self.parent)}):
+            self.assert_refused()
+
+    def test_unreadable_or_missing_config(self):
+        self.assert_refused()
+        self.config.write_text("{not json", encoding="utf-8")
+        self.assert_refused()
+
+    def test_non_object_entries_are_ignored(self):
+        self.write({"projects": {str(self.repo): "yes", str(self.parent): ["x"],
+                                 str(self.root): {"hasTrustDialogAccepted": True}}})
+        self.assertEqual(trust.inheritable_parent(str(self.folder), self.profile), str(self.root))
+
+    def test_failed_write(self):
+        self.write(self.base())
+        with mock.patch.object(trust, "grant_trust", return_value=False), mock.patch.object(trust, "log") as log:
+            self.assertFalse(trust.grant_in_profile(str(self.folder), self.profile))
+        log.assert_not_called()
+
+
 class InheritMcpTest(AutoTrustCase):
     def settings(self, folder, name="settings.local.json"):
         return folder / ".claude" / name

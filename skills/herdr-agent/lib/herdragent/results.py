@@ -39,12 +39,12 @@ SWITCH_PROMPTS = {
     "working": ("The session was relaunched on another Claude profile ({target}). Your in-flight turn and "
                 "background jobs were lost. Continue the task from where you stopped and finish with the full "
                 "final report your task asks for; for live sub-agents listed in the session context, run "
-                "herdr-agent wait <id> again."),
+                "herdr-agent wait <id> --close again."),
     "blocked": ("The session was relaunched on another Claude profile ({target}). Your pending question or "
                 "dialog was lost; ask it again and wait for the answer. For live sub-agents listed in the session "
-                "context, run herdr-agent wait <id> again in the background."),
+                "context, run herdr-agent wait <id> --close again in the background."),
     "idle": ("The session was relaunched on another Claude profile ({target}). Do not continue on your own: if "
-             "you were waiting for the user, keep waiting; run herdr-agent wait <id> again in the background for "
+             "you were waiting for the user, keep waiting; run herdr-agent wait <id> --close again in the background for "
              "live sub-agents listed in the session context."),
 }
 

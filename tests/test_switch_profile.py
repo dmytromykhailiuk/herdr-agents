@@ -219,7 +219,7 @@ class SwitchProfileTest(SwitchCase):
             sent = self.prompts_since(n, aid)
             self.assertEqual(sent, [results.SWITCH_PROMPTS[key].format(target="personal")])
             self.assertTrue(sent[0].startswith(PREFIX))
-        self.assertIn("run herdr-agent wait <id> again in the background", results.SWITCH_PROMPTS["blocked"])
+        self.assertIn("run herdr-agent wait <id> --close again in the background", results.SWITCH_PROMPTS["blocked"])
 
     def test_non_interactive_agent_that_is_not_finished_always_gets_working_prompt(self):
         working, blocked, idle, done = (self.spawn(r) for r in ("working", "blocked", "idle", "done"))
