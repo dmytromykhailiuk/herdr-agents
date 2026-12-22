@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 - 2026-12-22
+
+Integration stays 3.
+
+- The Implementer now decides from the real diff (`git status` and `git diff` of every changed repo, not the writers' reports) whether the run needs the Test Review and Verify. Both run by default and any doubt means run. Verify may be skipped only when every change is documentation, the project's own version number or another very small edit that cannot change what the solution does; program logic, dependencies, `scripts`, `exports`, configuration, CI, build files, database migrations, behaviour Markdown (`agents/`, `skills/`, `prompts/`), Verify's `fix-tasks-<n>.md` and unfinished tasks always need it. The Test Review may be skipped when the test edits do not change what is tested (recorded as `skipped (test edits do not change what is tested)`), and is skipped whenever Verify is.
+- New Implementer status `done_no_verify`: all tasks finished, Verify not needed. Main tells the user and does not start Verify; if the Stop gate still reports the changes as unverified, main runs the skip command it prints. When an earlier Implementer run with another status has no Verify result `passed` or `declined` yet, main starts Verify instead, with both reports and any previous `verify-<n>.md`.
+- `implementation-<n>.md` gains `## Verification` and a `Reason` line under `## Test review`.
+- Verify: `SKIP` or `NOTHING` from `vloop begin` means that repo needs no loop; when no repo has one, Verify finishes with `passed` at once.
+
 ## 0.6.4 - 2026-12-21
 
 - `switch-profile` no longer refuses a sub-agent folder that needs its own trust entry (`.mcp.json` or MCP pre-approval in `.claude/settings.local.json`) when a parent is trusted in the target profile: the real run writes the entry for exactly that folder into the profile's `.claude.json` (backup `.claude.json.herdr-agent.bak`, log `auto-trusted <cwd> (parent <parent> is trusted)`). `--check` writes nothing; the home folder does not count as a parent; `HERDR_AGENT_AUTO_TRUST=off` turns the write off; a failed write is the usual refusal (exit 8, `untrusted`). The JSON keys and exit codes are unchanged.

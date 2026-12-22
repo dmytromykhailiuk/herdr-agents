@@ -128,6 +128,33 @@ class AgentDefinitionsTest(unittest.TestCase):
                        "the user chose `failed` after 3 test-review rounds"):
             self.assertIn(needle, body)
 
+    def test_implementer_decides_about_test_review_and_verify(self):
+        body = (AGENTS / "implementer-orchestrator.md").read_text(encoding="utf-8")
+        start = body.index("\n## Test Review and Verify: are they needed?\n")
+        section = " ".join(body[start:body.index("\n## Test review\n")].split())
+        for needle in ("**The default is to run both; any doubt means run.**", "`git status` and `git diff`",
+                       "untracked files", "Do not decide from the writers' reports",
+                       "**Verify** is required by default", "only when every change of the run is one of",
+                       "finish with `done_no_verify`", "When Verify is skipped, the Test Review is skipped too"):
+            self.assertIn(needle, section)
+        always = section[section.index("Verify is always required"):section.index("**Test Review** is required")]
+        for needle in ("program logic", "dependencies", "`scripts`", "`exports`", "configuration", "CI", "build files",
+                       "database migrations", "`agents/`, `skills/`, `prompts/`",
+                       "`fix-tasks-<n>.md` from Verify", "a task is unfinished, or you are not sure"):
+            self.assertIn(needle, always)
+        self.assertIn("make both decisions from", body)
+        self.assertGreaterEqual(body.count("skipped (test edits do not change what is tested)"), 2)
+        report = body[body.index("# Implementation <n>"):]
+        self.assertIn("## Verification\n   - required — <reason> | skipped — <reason>", report)
+
+    def test_verify_finishes_when_no_repo_has_a_loop(self):
+        body = " ".join((AGENTS / "verify-orchestrator.md").read_text(encoding="utf-8").split())
+        for needle in ("`begin` prints `SKIP` or `NOTHING`: that repo needs no loop", "go on with the other repos",
+                       "When no repo has a loop, write `verify-<n>.md` and finish with `passed`",
+                       "without baseline, brief or retro"):
+            self.assertIn(needle, body)
+        self.assertNotIn("after every Implementer run", body)
+
     def test_test_strategy_proposes_only_warranted_tests(self):
         body = (AGENTS / "test-strategy-orchestrator.md").read_text(encoding="utf-8")
         for needle in ("test-strategy-<n>.md", "--path test_strategy=", "proposed", "not_needed",
@@ -163,6 +190,21 @@ class OrchestratorRoutingTest(unittest.TestCase):
                        "Never re-ask the user", "ExitPlanMode", "`5`", "`7`"):
             self.assertIn(needle, self.text)
 
+    def test_done_no_verify_does_not_route_to_verify(self):
+        routing = self.text[self.text.index("## Routing"):self.text.index("## Plan mode")]
+        rows = [line for line in routing.splitlines() if "`done_no_verify`" in line]
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].endswith("| tell the user |"), rows[0])
+        verify_row = next(line for line in routing.splitlines() if "| Verify with" in line)
+        self.assertTrue(verify_row.startswith("| Implementer `done` or `failed` |"), verify_row)
+        rules = self.text[self.text.index("\n## Rules\n"):self.text.index("\n## Auto modes\n")]
+        rules = " ".join(rules.split())
+        for needle in ("On `done_no_verify` do not start Verify, also after Review fixes", "run the skip command it prints",
+                       '"implementer: small change, no verification needed"',
+                       "Exception: when an earlier Implementer run with another status has no Verify result `passed` or "
+                       "`declined` yet, start Verify instead, with both reports and any previous `verify-<n>.md`."):
+            self.assertIn(needle, rules)
+
     def test_review_routing_and_cycle(self):
         text = self.text
         plan_mode = text.index("## Plan mode")
@@ -176,7 +218,7 @@ class OrchestratorRoutingTest(unittest.TestCase):
         cycle = cycle[:cycle.index("\n- Reproducer:")]
         cycle = " ".join(cycle.split())
         for needle in ("`fixes_needed` start a new Implementer with `fix-tasks-<n>.md`", "first-check Verify",
-                       "`review-<n>.md`", "no earlier `verify-<n>.md`", "Verify must run",
+                       "`review-<n>.md`", "no earlier `verify-<n>.md`", "Verify must run unless the Implementer returned `done_no_verify`",
                        "`needs_plan` start the Planner with `review-<n>.md`"):
             self.assertIn(needle, cycle)
 

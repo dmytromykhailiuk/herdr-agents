@@ -206,7 +206,7 @@ class KindRulesTest(unittest.TestCase):
     def test_implementer_and_others(self):
         impl = autonomy.kind_rules("implementer", "auto")
         for needle in ("3 test-review rounds", "`needs_plan`", "agent-report note assumption", "not_reproduced",
-                       "Exit 3"):
+                       "Exit 3", "Decide about Test Review and Verify", "both run by default, and any doubt means run"):
             self.assertIn(needle, impl)
         self.assertIn("`cannot_reproduce` without asking", autonomy.kind_rules("reproducer", "auto"))
         self.assertIn("propose a setup task", autonomy.kind_rules("test-strategy", "full-auto"))
@@ -219,7 +219,9 @@ class KindRulesTest(unittest.TestCase):
         full = autonomy.kind_rules("", "full-auto")
         for text in (auto, full):
             for needle in ("Triage → Planner → Implementer → Verify", "Needs you", "agent-worktree autonomy --log",
-                           "finish-task", "Exit 3"):
+                           "finish-task", "Exit 3",
+                           "Implementer `done_no_verify`: do not start Verify, unless an earlier Implementer run that ended "
+                           "with another status has no Verify result `passed` or `declined` yet."):
                 self.assertIn(needle, text)
         self.assertIn("The user approves the plan", auto)
         self.assertIn("The Planner approves the plan itself", full)

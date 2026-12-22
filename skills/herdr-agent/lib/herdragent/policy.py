@@ -43,7 +43,7 @@ DONE_STATUSES = {
     DESIGN: ("approved", "cancelled"),
     CRITIC: ("done",),
     REPRODUCER: ("reproduced", "not_reproduced", "cannot_reproduce"),
-    IMPLEMENTER: ("done", "needs_plan", "failed"),
+    IMPLEMENTER: ("done", "done_no_verify", "needs_plan", "failed"),
     VERIFY: ("passed", "fixes_needed", "declined"),
     TEST_STRATEGY: ("proposed", "not_needed"),
     TEST_REVIEW: ("passed", "issues_found"),

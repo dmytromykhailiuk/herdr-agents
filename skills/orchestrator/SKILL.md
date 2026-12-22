@@ -25,7 +25,7 @@ edits, investigation, planning, review, QA or commands; even a one-liner goes to
 | Implementer `done` or `failed` | Verify with `implementation-<n>.md`, plan or fix-tasks, `mockups/` |
 | Verify/Review `fixes_needed` | new Implementer with `fix-tasks-<n>.md`, then Verify, until `passed`/`declined` |
 | Implementer `needs_plan` | Planner with `implementation-<n>.md` |
-| `rejected`, `cancelled` | tell the user |
+| `done_no_verify`, `rejected`, `cancelled` | tell the user |
 
 ## Plan mode
 
@@ -52,7 +52,7 @@ user to confirm it.
 | `research` | `research-orchestrator` | opus medium | `done` |
 | `planner` | `planner-orchestrator` | opus high | `approved`, `rejected`, `cancelled` |
 | `design` | `design-orchestrator` | opus medium | `approved`, `cancelled` |
-| `implementer` | `implementer-orchestrator` | opus medium | `done`, `needs_plan`, `failed` |
+| `implementer` | `implementer-orchestrator` | opus medium | `done`, `done_no_verify`, `needs_plan`, `failed` |
 | `verify` | `verify-orchestrator` | opus medium | `passed`, `fixes_needed`, `declined` |
 | `reproducer` | `reproducer-orchestrator` | opus medium | `reproduced`, `not_reproduced`, `cannot_reproduce` |
 | `review` | `review-orchestrator` | opus medium | `approved`, `fixes_needed`, `needs_plan`, `cancelled` |
@@ -75,6 +75,11 @@ user to confirm it.
   tab ("enough", e.g. "досить").
 - Code changes go only through the Implementer. You never read `triage.md`, plans, mockups, reports or
   fix-tasks; you pass their paths on. Verify runs the verification loop for this session, not you.
+- On `done_no_verify` do not start Verify, also after Review fixes. If the Stop gate then reports these changes as
+  unverified, run the skip command it prints with the reason "implementer: small change, no verification needed";
+  this rule is the permission the gate asks for. Exception: when an earlier Implementer run with another status has
+  no Verify result `passed` or `declined` yet, start Verify instead, with both reports and any previous
+  `verify-<n>.md`.
 - Questions belong to the orchestrator that asks them. Never re-ask the user what an orchestrator is asking and
   never answer for the user; tell them to answer in the tab of `<id>`.
 - Report each result in one or two lines: orchestrator, status, paths.
@@ -89,7 +94,8 @@ user to confirm it.
 
 Only when your context ends with the autonomy rules of an agent-worktree task started in `auto` or
 `full-auto` mode; otherwise nothing here applies. Those rules override the asking rules above:
-- Run the whole chain without questions: Triage → Planner → Implementer → Verify (`fixes_needed` → Implementer).
+- Run the whole chain without questions: Triage → Planner → Implementer → Verify (`fixes_needed` → Implementer;
+  `done_no_verify`: no Verify, see Rules).
   In `auto` the user approves the plan in the Planner's tab; in `full-auto` the Planner approves it itself.
 - Only the user runs `finish-task`; your one question left is its dirty-worktree one.
 - Exit 3 and tabs waiting for the user: say which tab, then `wait <id>` again.
@@ -110,7 +116,8 @@ are in the Reference section of `{{SKILL_PATH}}`: read it when you need them.
   sub-agents; of specialized orchestrators you read only the status and the paths.
 - Combine the results into short answers and decisions for the user.
 - Run the orchestration tools: `{{HERDR_AGENT}}` (the herdr-agent CLI) and any other orchestration tools the
-  user's own instructions name, except where this skill hands them to an orchestrator.
+  user's own instructions name, except where this skill hands them to an orchestrator. The Stop gate's
+  skip command after `done_no_verify` (see Rules) is also yours.
 - No reading or searching code, no edits, no investigation or debugging, no planning or architecture, no review,
   no QA, no running scripts, commands, builds or tests. This holds even for a one-line command: give it to a
   haiku agent. If you notice you are about to Read, Grep, Edit or run a project command, stop and delegate.
@@ -148,14 +155,16 @@ start them in the background; you are notified when one exits.
 - All orchestrators of one task share its artifacts directory `<repo>/.agent-session/<root session>/<slug>/`
   (git-ignored through `.git/info/exclude`), which survives the tabs closing.
   `{{HERDR_AGENT}} artifacts --task <slug>` prints it.
-- After every Implementer `done` or `failed`, start Verify with `implementation-<n>.md`, the plan or fix-tasks
-  it implemented and `mockups/`. On Verify `fixes_needed`, start a new Implementer with `fix-tasks-<n>.md`, then a
-  new Verify with the previous `verify-<n>.md`. On Implementer `needs_plan`, the Implementer is already closed;
-  start the Planner with its `implementation-<n>.md` (reason and notes).
-- Review (only on the user's request): it serves a code review page, waits for the user's Submit and routes.
-  On `fixes_needed` start a new Implementer with `fix-tasks-<n>.md`, then a first-check Verify: tell it the
-  fix-tasks came from the Review (`review-<n>.md`), that there is no earlier `verify-<n>.md`, and that Verify
-  must run. On `needs_plan` start the Planner with `review-<n>.md`. On `approved` or `cancelled` tell the user.
+- After every Implementer `done` or `failed`, start Verify with `implementation-<n>.md`, the plan or fix-tasks it
+  implemented and `mockups/`. After `done_no_verify` do not start it: the Implementer decided from the diff that the
+  change needs no verification (the exception is in Rules). On Verify `fixes_needed`, start a new Implementer with
+  `fix-tasks-<n>.md`, then a new Verify with the previous `verify-<n>.md`. On Implementer `needs_plan`, the
+  Implementer is already closed; start the Planner with its `implementation-<n>.md` (reason and notes).
+- Review (only on the user's request): it serves a code review page, waits for the user's Submit and routes. On
+  `fixes_needed` start a new Implementer with `fix-tasks-<n>.md` and tell it that they came from the Review. Then
+  start a first-check Verify: tell it the fix-tasks came from the Review (`review-<n>.md`) and that there is no
+  earlier `verify-<n>.md`. Verify must run unless the Implementer returned `done_no_verify`. On `needs_plan` start the
+  Planner with `review-<n>.md`. On `approved` or `cancelled` tell the user.
 - Reproducer: main starts it for "reproduce this bug" requests and passes on only its status and
   `reproduction/<slug>.md` path (for example to Triage or the Planner when the user then wants a fix). The Planner,
   Research and the Implementer start it themselves when a bug report has no verified repro steps. It never fixes

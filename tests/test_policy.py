@@ -41,7 +41,7 @@ class KindsTest(unittest.TestCase):
             "triage": ("implement", "plan"), "research": ("done",),
             "planner": ("approved", "rejected", "cancelled"), "design": ("approved", "cancelled"),
             "critic": ("done",), "reproducer": ("reproduced", "not_reproduced", "cannot_reproduce"),
-            "implementer": ("done", "needs_plan", "failed"),
+            "implementer": ("done", "done_no_verify", "needs_plan", "failed"),
             "verify": ("passed", "fixes_needed", "declined"),
             "test-strategy": ("proposed", "not_needed"), "test-review": ("passed", "issues_found"),
             "review": ("approved", "fixes_needed", "needs_plan", "cancelled"),

@@ -119,7 +119,7 @@ Orchestrator kinds are interactive automatically; `--interactive` makes any othe
 | `research`, `critic` | `done` |
 | `planner` | `approved`, `rejected`, `cancelled` |
 | `design` | `approved`, `cancelled` |
-| `implementer` | `done`, `needs_plan`, `failed` |
+| `implementer` | `done`, `done_no_verify` (all tasks finished, Verify not needed), `needs_plan`, `failed` |
 | `verify` | `passed`, `fixes_needed`, `declined` |
 | `reproducer` | `reproduced`, `not_reproduced`, `cannot_reproduce` (blocked: no environment, data or access) |
 | `test-strategy` | `proposed`, `not_needed` |
@@ -176,12 +176,18 @@ Two read-only orchestrators handle tests. Neither is started by main.
   `test-strategy-<n>.md` (tasks as `S<n>` blocks, which the Planner merges into `plan.md` as `T<n>`) and finishes
   with `proposed` (at least one test task) or `not_needed`, passing the file as `--path test_strategy=…`.
 - **Test Review** is started by the Implementer after all tasks pass acceptance and before `implementation-<n>.md`,
-  only when tests were added or modified:
+  only when tests were added or modified and the edits change what is tested (not just a version string, a typo or
+  formatting):
   `$HA run test-review --agent herdr-agents:test-review-orchestrator --kind test-review --model opus --effort medium --prompt-file <file>`.
   It checks statically (it runs nothing) that the tests verify the required behaviour, not just the written code,
   writes `test-review-<n>.md` (traceability, remarks marked blocking or non-blocking, verdict) and finishes with
   `passed` or `issues_found`, passing the file as `--path test_review=…`. The Implementer loops review, fix, review
   for at most 3 rounds, then asks the user.
+
+The Implementer decides from the real diff whether the run needs the Test Review and Verify. Both run by default and
+any doubt means run. When every change is documentation, the project's own version number or another very small edit
+that cannot change what the solution does, it skips both and finishes with `done_no_verify`; main then does not start
+Verify.
 
 ## Review
 
@@ -191,8 +197,8 @@ the user asks for a code review (never by itself after Verify):
 It runs `$HA review serve --repo <abs> --out <dir>/review-<n>.json` in the background, prints the local and the
 tailnet URL (the phone opens the latter through Tailscale), waits for the user's Submit and finishes with
 `approved`, `fixes_needed` (`fix-tasks-<n>.md` as the result file), `needs_plan` or `cancelled`, passing
-`--path review=…` and `--path review_json=…`. On `fixes_needed` main starts the Implementer with the fix-tasks, then Verify;
-on `needs_plan` the Planner with `review-<n>.md`.
+`--path review=…` and `--path review_json=…`. On `fixes_needed` main starts the Implementer with the
+fix-tasks, then Verify (unless the Implementer returns `done_no_verify`); on `needs_plan` the Planner with `review-<n>.md`.
 
 - `$HA review serve --repo ABS [--repo ABS]... [--base REF] --out ABS [--title T] [--expose auto|tailscale-serve|tailnet-ip|off] [--port N] [--no-open] [--idle-timeout S]`
   blocks until Submit; exit 0 `review: submitted`, 3 git error or `review: empty diff`, 4 `review: stopped <reason>`.

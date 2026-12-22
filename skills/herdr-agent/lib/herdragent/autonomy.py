@@ -98,6 +98,7 @@ def _verify(mode):
 def _implementer(mode):
     return [
         NO_ASK,
+        "- Decide about Test Review and Verify as in interactive mode; both run by default, and any doubt means run.",
         "- After 3 test-review rounds: blocking remarks left → finish `failed` with the report; only non-blocking "
         "ones → accept them.",
         "- A task bigger than expected: return `needs_plan` at once.",
@@ -115,6 +116,8 @@ def _main(mode):
     lines = [
         "- Run the whole chain without questions: Triage → Planner → Implementer → Verify (fixes_needed → "
         "Implementer again).",
+        "- Implementer `done_no_verify`: do not start Verify, unless an earlier Implementer run that ended with another "
+        "status has no Verify result `passed` or `declined` yet.",
         "- The user approves the plan in the Planner's tab." if mode == AUTO else
         "- The Planner approves the plan itself.",
         "- The only question left to you is `finish-task` about a dirty worktree; only the user runs `finish-task`.",

@@ -221,7 +221,7 @@ start it; it reads code through `readonly` agents, runs the repro through `verif
 writes `reproduction/<slug>.md` and ends with `reproduced`, `not_reproduced` or `cannot_reproduce` (blocked). Test Strategy
 (`test-strategy-orchestrator`, started by the Planner before the Critic) proposes contract, integration or e2e test tasks only where a
 change crosses modules and ends with `proposed` or `not_needed`. Test Review (`test-review-orchestrator`, started by the Implementer
-when tests were written) statically checks that the tests verify the required behaviour and ends with `passed` or `issues_found`. An allow-list decides who may launch whom (`run`/`spawn`
+when tests were written and it decided the review is needed) statically checks that the tests verify the required behaviour and ends with `passed` or `issues_found`. An allow-list decides who may launch whom (`run`/`spawn`
 `--kind`, leaf kinds `readonly`, `writer`, `worker`, `vault`, `verifier`). Orchestrators run interactively (`--interactive`), end
 with `herdr-agent done --status <s> --result-file <f>`, keep their files in `.agent-session/<session>/<task>/`
 (`--task SLUG`, `herdr-agent artifacts`) and may write only there: the write guard covers the file tools, and the Bash guard (Bash and Monitor) allows orchestrators only read-only commands, test runners and the herdr-agent, agent-report and vault CLIs, with redirects limited to the artifacts directory, a temp directory or `/dev/null`. The Implementer may write only `prompts/` and `implementation-<n>.md` there. Focus follows
@@ -230,6 +230,24 @@ agent-verify-loop >= 0.5.0 and agent-vault >= 0.3.1 use `--kind`. A role launche
 `--kind worker` disables editing, and `HERDR_AGENTS_POLICY=legacy` lifts that too. `herdr-agent done` also leaves a durable
 done record (schema 1) in the task's artifacts dir and in the state dir's `done/<root session>/` index. Details:
 `docs/DESIGN.md` sections 13 and 14, `docs/TASKS-FORMAT.md`.
+
+### Test Review and Verify: the Implementer decides (0.7.0)
+
+When all tasks pass, the Implementer reads `git status` and `git diff` of every changed repo (untracked files included, not
+just the writers' reports) and makes two decisions. **The default is to run both, and any doubt means run.**
+
+- **Verify** may be skipped only when every change is documentation (README, `docs/`, CHANGELOG, LICENSE), the project's own
+  version number (manifests, version constants, its own lockfile entries, tests that assert it) or another very small edit that
+  cannot change what the solution does, such as a typo in a comment. It is always required for program logic, dependencies,
+  `scripts`, `exports`, configuration, CI, build files and database migrations, for Markdown that defines behaviour (`agents/`,
+  `skills/`, `prompts/`), for a `fix-tasks-<n>.md` input from Verify, and for an unfinished task.
+- **Test Review** is required when tests were written, unless the test edits do not change what is tested (a version string, a
+  typo, formatting). This is independent of Verify, but when Verify is skipped the Test Review is skipped too.
+
+The Implementer ends with `done` (Verify required) or `done_no_verify` (all tasks finished, Verify not needed), besides
+`needs_plan` and `failed`. On `done_no_verify` main tells you and does not start Verify. If the Stop gate still reports the
+changes as unverified, main runs the skip command the gate prints. If an earlier Implementer run with another status has no
+Verify result `passed` or `declined` yet, main starts Verify instead, with both reports and any previous `verify-<n>.md`.
 
 ### Review orchestrator (0.5.0)
 
@@ -247,7 +265,7 @@ route on its own after Submit:
 
 | status | when | what main does next |
 |---|---|---|
-| `fixes_needed` | a comment or the summary asks to change code | Implementer with `fix-tasks-<n>.md`, then Verify (first check, no earlier `verify-<n>.md`) |
+| `fixes_needed` | a comment or the summary asks to change code | Implementer with `fix-tasks-<n>.md`, then Verify (first check, no earlier `verify-<n>.md`; not after `done_no_verify`) |
 | `needs_plan` | score <= 2, or a different approach / architecture / changes outside the reviewed files | Planner with `review-<n>.md` |
 | `approved` | no change requests | tell the user |
 | `cancelled` | stopped without Submit, empty diff, git error | tell the user |
@@ -409,7 +427,7 @@ The state directory is `${AGENT_WORKTREE_STATE_DIR:-${XDG_STATE_HOME:-~/.local/s
 
 [agent-worktree](https://github.com/dmytromykhailiuk/agent-worktree#autonomy-modes) can start a task in `auto` or `full-auto` mode so the agents ask the user as little as possible (in `full-auto` the Planner also approves its own plan). agent-worktree owns the mode, its stop list and the permission hooks; herdr-agents reads the `autonomy` field of the task's state file (read-only, root session: `HERDR_ROOT_SESSION_ID`, then the hook payload's `session_id`, then `CLAUDE_CODE_SESSION_ID`) and adapts the orchestrators:
 
-- **Task autonomy context.** Orchestrators and the main session get a block that starts with `Task autonomy (<mode>)`: the rules of their kind, which override the asking and approval steps of their prompt. The main session gets it after the context budget, so it is never cut. Each `agents/*.md` file has a `## Task autonomy` section that defers to it, and the orchestrator skill has an `## Auto modes` section for main (run Triage → Planner → Implementer → Verify without questions, end with a **Needs you** summary).
+- **Task autonomy context.** Orchestrators and the main session get a block that starts with `Task autonomy (<mode>)`: the rules of their kind, which override the asking and approval steps of their prompt. The main session gets it after the context budget, so it is never cut. Each `agents/*.md` file has a `## Task autonomy` section that defers to it, and the orchestrator skill has an `## Auto modes` section for main (run Triage → Planner → Implementer → Verify without questions, no Verify after `done_no_verify`, end with a **Needs you** summary).
 - **`pre-ask` hook.** A new PreToolUse hook (`^AskUserQuestion$`, `herdr-agent hook pre-ask`) denies AskUserQuestion to the kinds that may not ask: implementer, critic, test-strategy and test-review in both modes, and design and verify in `full-auto`. Triage, research, reproducer, planner, review and main may still ask (about an unclear task; the planner and design also for approval in `auto`, verify for escalation after the attempt cap). Manual installs re-run `herdr-agent setup`.
 - **agent-report guard fix.** The Bash guard resolves `<config>/plugins/{cache,marketplaces}/agent-report` with `realpath` before comparing, so `agent-report note decision` works from orchestrators when the `plugins` directory is a symlink.
 

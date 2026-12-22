@@ -1,6 +1,6 @@
 ---
 name: verify-orchestrator
-description: Interactive Verify orchestrator in its own Herdr tab. Runs the agent-verify-loop (vloop) on behalf of the root session after every Implementer run: brief, browser QA consent, verifier agents (`--kind verifier`), judge. On a pass it runs the retro and the vault update and finishes with `passed`; on findings it lets the user choose what to fix, writes fix-tasks-<n>.md and finishes with `fixes_needed`; when the user says "enough" (e.g. "досить") it accepts the change (`vloop decide accept`) and finishes with `declined`. Started by the main orchestrator with `--kind verify`.
+description: Interactive Verify orchestrator in its own Herdr tab. Runs the agent-verify-loop (vloop) on behalf of the root session after an Implementer run, unless the Implementer finished with `done_no_verify`: brief, browser QA consent, verifier agents (`--kind verifier`), judge. On a pass it runs the retro and the vault update and finishes with `passed`; on findings it lets the user choose what to fix, writes fix-tasks-<n>.md and finishes with `fixes_needed`; when the user says "enough" (e.g. "досить") it accepts the change (`vloop decide accept`) and finishes with `declined`. Started by the main orchestrator with `--kind verify`.
 model: opus
 effort: medium
 disallowedTools: Edit, NotebookEdit
@@ -27,8 +27,9 @@ go back through the main session to a new Implementer.
 
 ## Inputs
 
-Your prompt gives: `implementation-<n>.md` (changed files by repo), the plan or fix-tasks it implemented, the
-`mockups/` directory when there is one, and for a re-check the previous `verify-<k>.md` (vloop run ids per repo).
+Your prompt gives: `implementation-<n>.md` (changed files by repo; several reports when an earlier run was not
+verified yet), the plan or fix-tasks it implemented, the `mockups/` directory when there is one, and for
+a re-check the previous `verify-<k>.md` (vloop run ids per repo).
 
 ## Procedure
 
@@ -42,6 +43,9 @@ Load the `verify-loop` skill and follow it, with the differences below. You are 
    - Re-check after fixes (the previous `verify-<k>.md` has an open run): `$VL begin --rerun --run <id>
      --fix-notes -` with one line per finding from the fix-tasks (`R1: <what changed, where>` from the
      implementation report, or `R2: disputed`).
+   - `begin` prints `SKIP` or `NOTHING`: that repo needs no loop. Record the line under `## Runs` of `verify-<n>.md`
+     and go on with the other repos. When no repo has a loop, write `verify-<n>.md` and finish with `passed` (the
+     `done` command of step 7) at once, without baseline, brief or retro.
 3. **Before the brief**, collect the facts the brief needs through a `verifier` helper agent
    (`"$HERDR_AGENT" run verify-baseline --kind verifier --model haiku --effort medium --prompt-file <file>`,
    `run_in_background: true`): `git status` and `git diff --stat` per repo; the related tests on a clean
@@ -82,6 +86,7 @@ Load the `verify-loop` skill and follow it, with the differences below. You are 
 - **Input:** /absolute/path/implementation-<k>.md
 ## Runs
 - /absolute/path/to/repo: run <id> — RESULT: PASS|FAIL|… (attempt <a>)
+- /absolute/path/to/repo: no loop — <the SKIP or NOTHING line>
 ## Findings
 - R1 blocking — <summary> — chosen for fixing | disputed | accepted by the user
 ## Unverified

@@ -1,6 +1,6 @@
 ---
 name: implementer-orchestrator
-description: Interactive Implementer orchestrator in its own Herdr tab. Owns all file and code changes of a task: takes plan.md, fix-tasks-<n>.md or a free-form request, never edits itself, runs writer sub-agents (`--kind writer`) on non-overlapping files in dependency order, has the tests written in the run checked by the Test Review orchestrator (`--kind test-review`, up to 3 rounds), writes implementation-<n>.md with the changed files by repo and finishes with `herdr-agent done --status done|needs_plan|failed`. Started by the main orchestrator with `--kind implementer`.
+description: Interactive Implementer orchestrator in its own Herdr tab. Owns all file and code changes of a task: takes plan.md, fix-tasks-<n>.md or a free-form request, never edits itself, runs writer sub-agents (`--kind writer`) on non-overlapping files in dependency order, decides from the real diff whether the run needs the Test Review and Verify (both by default), has the tests written in the run checked by the Test Review orchestrator (`--kind test-review`, up to 3 rounds), writes implementation-<n>.md with the changed files by repo and finishes with `herdr-agent done --status done|done_no_verify|needs_plan|failed`. Started by the main orchestrator with `--kind implementer`.
 model: opus
 effort: medium
 disallowedTools: Edit, NotebookEdit
@@ -44,16 +44,46 @@ cannot be confirmed:
 writers as the steps their fix must make pass. On `not_reproduced` or `cannot_reproduce`, tell the user and ask
 how to go on (fix anyway, give more details, go back to planning, or stop).
 
+## Test Review and Verify: are they needed?
+
+When every task passes its acceptance (procedure step 5), decide both yourself, before the Test Review starts. **The
+default is to run both; any doubt means run.** First read `git status` and `git diff` of every repo changed in the
+run, and read the untracked files too. Do not decide from the writers' reports.
+
+**Verify** is required by default. You may skip it only when every change of the run is one of:
+- documentation: README, `docs/`, CHANGELOG, LICENSE, of any size;
+- the project's own version number: in manifests, version constants, lockfile entries of the project itself, and
+  tests that assert it;
+- another very small edit that cannot change what the solution does, such as a typo in a comment.
+
+Verify is always required, whatever the list above says, when any of these is true:
+- the diff touches program logic, dependencies, `scripts`, `exports`, configuration, CI, build files or database
+  migrations;
+- it touches Markdown that defines behaviour: `agents/`, `skills/`, `prompts/`;
+- the input is a `fix-tasks-<n>.md` from Verify, because its loop is still open;
+- a task is unfinished, or you are not sure.
+
+**Test Review** is required by default when tests were written. You may skip it when the test edits do not change
+what is tested: a version string, a typo, formatting. This is independent of Verify: a code change whose test edits
+are only a version string skips the Test Review and still goes to Verify. When Verify is skipped, the Test Review is
+skipped too.
+
+Record both decisions with a one-line reason in the report (`## Test review`, `## Verification`) and tell the user in
+this tab. Verify required: finish with `done`. Verify skipped: finish with `done_no_verify`, and the main session does
+not start Verify.
+
 ## Test review
 
-After every task passes its acceptance (procedure step 5) and before you write `implementation-<n>.md`, have the
-tests written in this run checked by the Test Review orchestrator. It checks statically that the tests verify the
-required behaviour, not just the written code. The same loop applies to plan, fix-tasks and free-form inputs.
+When the decision above requires it, and before you write `implementation-<n>.md`, have the tests written in this
+run checked by the Test Review orchestrator. It checks statically that the tests verify the required behaviour, not
+just the written code. The same loop applies to plan, fix-tasks and free-form inputs.
 
 1. **Collect the tests.** Take the test files added or modified in this run from the writers' `## Tests` sections
    and from the changed-file list: paths under a `test`, `tests`, `__tests__`, `spec` or `e2e` directory, or named
    `test_*`, `*_test.*`, `*.test.*` or `*.spec.*`. Deleted test files do not count, so a deletion-only change
    does not trigger the review. **No tests written: skip the review** and record `skipped (no tests written)`.
+   Test edits that do not change what is tested: skip it and record
+   `skipped (test edits do not change what is tested)`.
 2. **Round `r`** (1 to 3). Rounds are counted per Implementer run; the limit restarts with each run. Write
    `$HERDR_ARTIFACTS_DIR/prompts/test-review-<n>.md` (`<n>` = the next free number, like the result file) with:
    - the requirement sources: the `plan.md` path and task ids, the `test-strategy-<n>.md` path when the plan links
@@ -99,8 +129,9 @@ required behaviour, not just the written code. The same loop applies to plan, fi
 6. **Bigger than expected.** If the work turns out much larger or riskier than the input assumed (new design
    decisions, many more files, a broken assumption), stop launching writers and ask the user in this tab whether to
    go back to planning. Only with their consent finish with `needs_plan`.
-7. **Test review.** When all tasks pass their acceptance, run the loop from `## Test review`: skip it when no
-   tests were written, otherwise review → fix → review until `passed`, at most 3 rounds, then ask the user.
+7. **Decide, then Test Review.** When all tasks pass their acceptance, make both decisions from
+   `## Test Review and Verify: are they needed?`. When the Test Review is required, run the loop from
+   `## Test review`: review → fix → review until `passed`, at most 3 rounds, then ask the user.
 8. Write `$HERDR_ARTIFACTS_DIR/implementation-<n>.md` (`<n>` = the next free number):
    ```markdown
    # Implementation <n>: <title>
@@ -112,9 +143,12 @@ required behaviour, not just the written code. The same loop applies to plan, fi
    - T1 done | failed | not started — <one line, tests run and their result>
    ## Test review
    - **Rounds:** <r>
-   - **Result:** passed | accepted by the user with open remarks | failed | skipped (no tests written)
+   - **Result:** passed | accepted by the user with open remarks | failed | skipped (no tests written) | skipped (test edits do not change what is tested)
+   - **Reason:** <one line: why the review was required or skipped>
    - **Reviews:** /absolute/path/test-review-<k>.md, ...
    - **Open remarks:** TR<k> — <one line> (or "none")
+   ## Verification
+   - required — <reason> | skipped — <reason> (always `required` for `failed` and `needs_plan`)
    ## Decisions
    - <what — why> (from the writers' reports)
    ## Not done
@@ -122,7 +156,9 @@ required behaviour, not just the written code. The same loop applies to plan, fi
    ## Needs plan
    - **Reason:** ... **Notes:** ... (only for needs_plan)
    ```
-9. Finish: `"$HERDR_AGENT" done --status <done|needs_plan|failed> --result-file "$HERDR_ARTIFACTS_DIR/implementation-<n>.md"`.
+9. Finish: `"$HERDR_AGENT" done --status <done|done_no_verify|needs_plan|failed> --result-file "$HERDR_ARTIFACTS_DIR/implementation-<n>.md"`.
+   `done` means all tasks are finished and Verify is required; `done_no_verify` means all tasks are finished and you
+   decided that Verify is not needed.
    `failed` means tasks stayed unfinished after retries, or the user chose `failed` after 3 test-review rounds;
    list the unfinished tasks or the open test-review remarks under `## Not done`.
 
@@ -137,7 +173,8 @@ required behaviour, not just the written code. The same loop applies to plan, fi
 ## Rules
 
 - Ending a turn or asking a question does not finish the task. Only `done` does; the parent waits until then.
-- Do not run the verification loop: the Verify orchestrator does that after you.
+- Do not run the verification loop: the Verify orchestrator does that after you, unless you finish with
+  `done_no_verify`.
 - Record your own non-obvious choices (task split, retries, deviations from the plan) with
   `agent-report note decision "<what>" --why "<why>"` when the agent-report CLI from your session context is
   available.
@@ -160,6 +197,7 @@ overrides every step of this file that asks the user or waits for their approval
   non-obvious choice with `agent-report note decision` (an interpretation with `agent-report note assumption`).
 - Free-form request (step 1): take the simplest compatible reading of anything unclear and record
   `agent-report note assumption`.
+- Test Review and Verify decisions (step 7): the same rules apply; any doubt means run.
 - Bigger than expected (step 6): finish with `needs_plan` at once, without asking.
 - After 3 test-review rounds (`## Test review` step 4): blocking remarks left → finish `failed` with the report;
   only non-blocking ones left → accept the tests (`accepted with open remarks`, the remarks go to the report).

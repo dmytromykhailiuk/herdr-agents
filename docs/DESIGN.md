@@ -613,8 +613,9 @@ merges; the child never edits the plan. `done` statuses: `proposed` (at least on
 `--path test_strategy=<file>`; no format check.
 
 **Test Review** (kind `test-review`, agent `test-review-orchestrator`, role `test-review`, 0.4.0). Started by the Implementer after
-all tasks pass acceptance and before `implementation-<n>.md`, only when tests were added or modified (otherwise the Implementer
-records `skipped (no tests written)`). It is static only: it launches `readonly` and `vault`, runs nothing, and judges the tests,
+all tasks pass acceptance and before `implementation-<n>.md`, only when tests were added or modified and the edits change what is
+tested (otherwise the Implementer records `skipped (no tests written)` or, since 0.7.0,
+`skipped (test edits do not change what is tested)`; it also skips the review whenever it skips Verify, section 18). It is static only: it launches `readonly` and `vault`, runs nothing, and judges the tests,
 not the production code. It blocks only with evidence: tautological assertions, the unit under test mocked, expectations copied
 from current output that contradict the requirement, a required behaviour not verified, or a cross-boundary test that does not
 cross its boundary. Overlap with agent-verify-loop: Test Review never reviews production-code correctness, style or performance
@@ -703,9 +704,10 @@ phone through Tailscale, and route the verdict back into the orchestrator flow. 
 **Flow.** Main starts Review on the user's request only. Review runs `review serve` in the background, `review url` in the
 foreground, shows the URLs, and waits. After Submit it reads `review-<n>.json` and decides without asking: score <= 2 or a
 request for another approach or architecture -> `needs_plan` (Planner with `review-<n>.md`); any change request ->
-`fixes_needed` (`fix-tasks-<n>.md`, one task per comment or file, `Source finding: C<k>: ...`; main starts Implementer, then Verify
-as a first check); otherwise `approved`; stop, empty diff or git error -> `cancelled`. It never edits code or starts the
-Implementer or Planner (the allow-list forbids it).
+`fixes_needed` (`fix-tasks-<n>.md`, one task per comment or file, `Source finding: C<k>: ...`); otherwise `approved`; stop,
+empty diff or git error -> `cancelled`. On `fixes_needed` main starts the Implementer, then Verify as a first check. After
+`done_no_verify` Verify does not start (section 18). Review never edits code or starts the Implementer or Planner (the
+allow-list forbids it).
 
 **Package** `herdragent/review/`: `diff.py` (git diff of the working tree against the base, untracked files, rename and binary
 handling), `store.py` (draft and result schemas, validation, excerpts, atomic 0600/0644 writes), `tailnet.py` (Tailscale Serve
@@ -839,8 +841,9 @@ merges; the child never edits the plan. `done` statuses: `proposed` (at least on
 `--path test_strategy=<file>`; no format check.
 
 **Test Review** (kind `test-review`, agent `test-review-orchestrator`, role `test-review`, 0.4.0). Started by the Implementer after
-all tasks pass acceptance and before `implementation-<n>.md`, only when tests were added or modified (otherwise the Implementer
-records `skipped (no tests written)`). It is static only: it launches `readonly` and `vault`, runs nothing, and judges the tests,
+all tasks pass acceptance and before `implementation-<n>.md`, only when tests were added or modified and the edits change what is
+tested (otherwise the Implementer records `skipped (no tests written)` or, since 0.7.0,
+`skipped (test edits do not change what is tested)`; it also skips the review whenever it skips Verify, section 18). It is static only: it launches `readonly` and `vault`, runs nothing, and judges the tests,
 not the production code. It blocks only with evidence: tautological assertions, the unit under test mocked, expectations copied
 from current output that contradict the requirement, a required behaviour not verified, or a cross-boundary test that does not
 cross its boundary. Overlap with agent-verify-loop: Test Review never reviews production-code correctness, style or performance
@@ -929,9 +932,10 @@ phone through Tailscale, and route the verdict back into the orchestrator flow. 
 **Flow.** Main starts Review on the user's request only. Review runs `review serve` in the background, `review url` in the
 foreground, shows the URLs, and waits. After Submit it reads `review-<n>.json` and decides without asking: score <= 2 or a
 request for another approach or architecture -> `needs_plan` (Planner with `review-<n>.md`); any change request ->
-`fixes_needed` (`fix-tasks-<n>.md`, one task per comment or file, `Source finding: C<k>: ...`; main starts Implementer, then Verify
-as a first check); otherwise `approved`; stop, empty diff or git error -> `cancelled`. It never edits code or starts the
-Implementer or Planner (the allow-list forbids it).
+`fixes_needed` (`fix-tasks-<n>.md`, one task per comment or file, `Source finding: C<k>: ...`); otherwise `approved`; stop,
+empty diff or git error -> `cancelled`. On `fixes_needed` main starts the Implementer, then Verify as a first check. After
+`done_no_verify` Verify does not start (section 18). Review never edits code or starts the Implementer or Planner (the
+allow-list forbids it).
 
 **Package** `herdragent/review/`: `diff.py` (git diff of the working tree against the base, untracked files, rename and binary
 handling), `store.py` (draft and result schemas, validation, excerpts, atomic 0600/0644 writes), `tailnet.py` (Tailscale Serve
@@ -1081,3 +1085,31 @@ mode, the main block outside the budget), `test_hooks_pre_tool.py` (`pre-ask` de
 `test_bash_guard.py` (symlinked `plugins`), `test_submit.py` and `test_wait.py` (the `done`-after-start incident, a normal start,
 `queue-operation`, the watchdog re-sending the last prompt, `blocked`), `test_agent_definitions.py` (a `## Task autonomy` section in
 every orchestrator file).
+
+## 18. Implementer decides on Test Review and Verify (0.7.0)
+
+**Goal.** A change that cannot affect the solution (documentation, a version bump) should start neither the Test Review nor the
+verify loop. An agent decides this, not a command or script. Integration stays 3.
+
+**Decisions.** After all tasks pass acceptance and before the Test Review, the Implementer reads `git status` and `git diff` of
+every changed repo and the untracked files, not the writers' reports. The default is to run both, and any doubt means run.
+
+- Verify may be skipped only when every change is documentation (README, `docs/`, CHANGELOG, LICENSE), the project's own version
+  number (manifests, version constants, its own lockfile entries, tests that assert it) or another very small edit that cannot
+  change what the solution does. It is always required for program logic, dependencies, `scripts`, `exports`, configuration, CI,
+  build files, database migrations, behaviour Markdown (`agents/`, `skills/`, `prompts/`), a `fix-tasks-<n>.md` input from Verify
+  (its loop is still open), an unfinished task or doubt.
+- Test Review is required when tests were written and may be skipped when the test edits do not change what is tested. It is
+  independent of Verify, but a skipped Verify skips it too.
+
+Both decisions apply in auto modes. `implementation-<n>.md` records them with a reason (`## Test review`, `## Verification`).
+
+**Status and routing.** `DONE_STATUSES["implementer"]` = `done`, `done_no_verify`, `needs_plan`, `failed`. `done` means Verify is
+required. On `done_no_verify` main tells the user and does not start Verify, also after Review fixes; if the Stop gate then reports
+the changes as unverified, main runs the skip command the gate prints with the reason "implementer: small change, no
+verification needed". The gate itself is unchanged. When an earlier Implementer run with another status has no Verify result
+`passed` or `declined` yet, main starts Verify instead, with both reports and any previous `verify-<n>.md`.
+
+**Verify with no loop.** When `vloop begin` prints `SKIP` or `NOTHING` for a repo, Verify records the line under `## Runs` of
+`verify-<n>.md` and goes on with the other repos. When no repo has a loop, it finishes with `passed` at once, without baseline,
+brief or retro.
