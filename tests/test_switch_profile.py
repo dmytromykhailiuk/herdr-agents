@@ -266,13 +266,16 @@ class SwitchProfileTest(SwitchCase):
         self.assertEqual(r.json()["switched"][0]["state"], "idle")
         self.assertEqual(self.prompts_since(n, aid), [results.SWITCH_PROMPTS["working"].format(target="personal")])
 
-    def append_transcript_entry(self, aid, api_error):
+    def append_transcript_entry(self, aid, api_error=False, entry_type="assistant", tool_only=False,
+                                timestamp="2099-01-01T00:00:00.000Z"):
         meta = self.meta(aid)
         path = results.transcript_path_for(meta["session_id"], meta.get("claude_config_dir"))
-        entry = {"type": "assistant", "timestamp": "2099-01-01T00:00:00.000Z",
-                 "message": {"role": "assistant", "model": "<synthetic>" if api_error else "fake",
-                             "content": [{"type": "text",
-                                          "text": "API Error: 529 overloaded" if api_error else "RESULT: ok"}]}}
+        content = [{"type": "text", "text": "API Error: 529 overloaded" if api_error else "RESULT: ok"}]
+        if tool_only:
+            content = [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "true"}}]
+        entry = {"type": entry_type, "timestamp": timestamp, "message": {"role": entry_type, "content": content}}
+        if entry_type == "assistant":
+            entry["message"]["model"] = "<synthetic>" if api_error else "fake"
         if api_error:
             entry["isApiErrorMessage"] = True
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -288,6 +291,47 @@ class SwitchProfileTest(SwitchCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.json()["switched"][0]["state"], "idle")
         self.assertEqual(self.prompts_since(n, aid), [results.SWITCH_PROMPTS["working"].format(target="personal")])
+
+    def assert_idle_orchestrator_prompt(self, key, *entries):
+        aid = self.spawn("planner", "--interactive")
+        for fields in entries:
+            self.append_transcript_entry(aid, **fields)
+        n = len(self.calls())
+        r = self.switch("")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([(e["id"], e["state"]) for e in r.json()["switched"]], [(aid, "idle")])
+        self.assertEqual(self.prompts_since(n, aid), [results.SWITCH_PROMPTS[key].format(target="personal")])
+
+    def test_interactive_agent_that_ended_on_api_error_is_told_to_continue(self):
+        self.assert_idle_orchestrator_prompt("api_error", {"api_error": True})
+        text = results.SWITCH_PROMPTS["api_error"].format(target="personal")
+        self.assertTrue(text.startswith(PREFIX))
+        self.assertIn("continue it from where you stopped", text)
+        self.assertIn("ask the question again and wait for the answer", text)
+        self.assertNotIn("Do not continue", text)
+
+    def test_interactive_agent_with_a_normal_last_answer_gets_idle_prompt(self):
+        self.assert_idle_orchestrator_prompt("idle", {"api_error": True}, {})
+
+    def test_api_error_followed_only_by_a_user_entry_is_continued(self):
+        self.assert_idle_orchestrator_prompt("api_error", {"api_error": True}, {"entry_type": "user"})
+
+    def test_api_error_followed_by_a_tool_only_entry_gets_idle_prompt(self):
+        self.assert_idle_orchestrator_prompt("idle", {"api_error": True}, {"tool_only": True})
+
+    def test_api_error_older_than_the_last_prompt_gets_idle_prompt(self):
+        self.assert_idle_orchestrator_prompt("idle", {"api_error": True, "timestamp": "2020-01-01T00:00:00.000Z"})
+
+    def test_interactive_agent_with_fresh_done_and_api_error_gets_no_prompt(self):
+        aid = self.spawn("planner", "--interactive")
+        r = self.done(aid, "done", self.write_file("report.md"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.append_transcript_entry(aid, api_error=True)
+        n = len(self.calls())
+        r = self.switch("")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.json()["skipped"], [{"id": aid, "reason": "finished"}])
+        self.assertEqual(self.prompts_since(n, aid), [])
 
     def test_non_interactive_idle_agent_without_result_gets_working_prompt(self):
         aid = self.spawn("worker")

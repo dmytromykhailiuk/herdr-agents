@@ -377,7 +377,8 @@ herdr-agent switch-profile --root <root session id> --release
   15 s, never SIGKILL; only after it has exited does the new tab start, so two processes never write one transcript.
   An agent whose `claude` survives both signals is reported as failed and keeps running on the old profile.
 - The relaunched agent gets one prompt matching what it was doing: continue an interrupted turn, ask a lost question again,
-  or keep waiting without acting. An agent that had already finished (a fresh `done.json`, or a fresh `result.json` with
+  or keep waiting without acting. An idle interactive agent whose last assistant entry since its last prompt is an API
+  error (a usage limit, for example) is told to continue that turn instead of waiting. An agent that had already finished (a fresh `done.json`, or a fresh `result.json` with
   no background tasks or queued notifications) gets none. On resume the SessionStart hook lists the session's live
   sub-agents (`Live sub-agents of this session (...)`), so an orchestrator knows whom to `wait` for again.
 - Every agent's cwd must be trusted in the target profile's `.claude.json`: an entry for the folder or a parent with

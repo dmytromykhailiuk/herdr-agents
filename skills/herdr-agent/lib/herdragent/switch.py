@@ -10,10 +10,11 @@ import time
 from . import core, launches, restore, sessions
 from .core import EXIT_ERR, EXIT_OK, EXIT_SWITCH_REFUSED, EXIT_USAGE
 from .herdr import HerdrError, agent_info, process_info
-from .results import (SWITCH_PROMPTS, clear_switching, clear_tree_switching, fresh_done, iter_metas, norm_config,
-                      read_result, update_meta, write_switching, write_tree_switching)
+from .results import (SWITCH_PROMPTS, clear_switching, clear_tree_switching, ended_on_api_error, fresh_done, iter_metas,
+                      norm_config, read_result, update_meta, write_switching, write_tree_switching)
 from .spawn import send_prompt
 from .trust import grant_in_profile, inheritable_parent, is_trusted
+from .waiting import turn_since
 
 EXIT_REFUSED = EXIT_SWITCH_REFUSED
 EXIT_SIGTERM = 143
@@ -188,7 +189,11 @@ def kept_result_ns(meta):
 
 
 def prompt_key(meta, state):
-    return state if meta.get("interactive") else "working"
+    if not meta.get("interactive"):
+        return "working"
+    if state == "idle" and ended_on_api_error(meta, turn_since(meta)):
+        return "api_error"
+    return state
 
 
 def ps_row(pid):

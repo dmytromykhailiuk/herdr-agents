@@ -46,6 +46,10 @@ SWITCH_PROMPTS = {
     "idle": ("The session was relaunched on another Claude profile ({target}). Do not continue on your own: if "
              "you were waiting for the user, keep waiting; run herdr-agent wait <id> --close again in the background for "
              "live sub-agents listed in the session context."),
+    "api_error": ("The session was relaunched on another Claude profile ({target}). An API error cut off your last "
+                  "turn; continue it from where you stopped. If you were waiting for the user's answer before that, "
+                  "ask the question again and wait for the answer. For live sub-agents listed in the session context, "
+                  "run herdr-agent wait <id> --close again in the background."),
 }
 
 
@@ -314,19 +318,18 @@ def meta_transcript_path(meta):
     return transcript_path_for(meta.get("session_id"), meta.get("claude_config_dir"))
 
 
-def transcript_last(meta, since_ns):
-    """(text, api_error) of the last assistant text entry in the session transcript
-    written after since_ns; api_error is None when there is no such entry."""
+def assistant_entries(meta, since_ns):
+    """The session transcript's assistant entries written after since_ns, newest first."""
     if not meta.get("session_id"):
-        return "", None
+        return
     path = meta_transcript_path(meta)
     if not path:
-        return "", None
+        return
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.readlines()
     except OSError:
-        return "", None
+        return
     for line in reversed(lines):
         try:
             e = json.loads(line)
@@ -337,9 +340,22 @@ def transcript_last(meta, since_ns):
         ts = e.get("timestamp")
         try:
             if ts and dt.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() * 1e9 < since_ns:
-                return "", None
+                return
         except ValueError:
             pass
+        yield e
+
+
+def ended_on_api_error(meta, since_ns):
+    """True when the last assistant entry written after since_ns, tool calls included, is an API error."""
+    last = next(assistant_entries(meta, since_ns), None)
+    return last is not None and is_api_error_entry(last)
+
+
+def transcript_last(meta, since_ns):
+    """(text, api_error) of the last assistant text entry in the session transcript
+    written after since_ns; api_error is None when there is no such entry."""
+    for e in assistant_entries(meta, since_ns):
         content = (e.get("message") or {}).get("content")
         if isinstance(content, list):
             text = "\n".join(b.get("text", "") for b in content

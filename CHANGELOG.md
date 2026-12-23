@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1 - 2026-12-23
+
+- `switch-profile`: an idle interactive agent whose turn was cut off by an API error (a usage limit, for example) now gets its own prompt (`SWITCH_PROMPTS["api_error"]`): continue the turn, ask the user again if an answer was pending, and `wait <id> --close` again for live sub-agents. Before, it got the `idle` prompt ("Do not continue on your own") and stopped for good. The `state` in `--json` stays `idle`; all other prompts are unchanged.
+
 ## 0.7.0 - 2026-12-22
 
 Integration stays 3.
