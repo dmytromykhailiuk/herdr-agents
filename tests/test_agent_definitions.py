@@ -246,6 +246,16 @@ class SharedPluginTextTest(unittest.TestCase):
 
 
 class HerdrSkillDocumentsT1Test(unittest.TestCase):
+    def test_html_pages_are_never_the_agents_job(self):
+        for path in (REPO / "agents").glob("*.md"):
+            with self.subTest(path=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"(?:herdr-agent|\$\{?(?:HERDR_AGENT|HA)\}?|\{\{HERDR_AGENT\}\})[\"']? render\b")
+                self.assertNotRegex(text, r"(?i)\bwrite\b[^.\n]*\.html`")
+        for name, page in (("planner-orchestrator", "plan.html"), ("review-orchestrator", "review-<n>.html"),
+                           ("verify-orchestrator", "`html:` line")):
+            self.assertIn(page, (REPO / "agents" / f"{name}.md").read_text(encoding="utf-8"))
+
     def test_new_cli_surface(self):
         text = HERDR_SKILL.read_text(encoding="utf-8")
         for needle in ("--kind KIND", "--interactive", "--focus auto|always|never", "$HA done --status",

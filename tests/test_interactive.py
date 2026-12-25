@@ -1,9 +1,12 @@
 import json
 import os
+import subprocess
+import sys
 import time
 import unittest
 from pathlib import Path
 
+from _base import LIB
 from _t1base import VALID_PLAN, T1TestCase
 
 
@@ -307,6 +310,110 @@ class DurableDoneRecordTest(T1TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(old.exists())
         self.assertTrue(cur.exists())
+
+
+class HtmlReportTest(T1TestCase):
+    def setUp(self):
+        super().setUp()
+        self.aid = self.spawn("research", "--kind", "research")
+        self.dir = Path(self.meta(self.aid)["artifacts_dir"])
+        self.report = self.dir / "research" / "topic.md"
+        self.report.parent.mkdir(parents=True)
+        self.report.write_text("# Topic\n\nfirst\n", encoding="utf-8")
+        self.html = self.report.with_suffix(".html")
+
+    def finish(self, env=None):
+        r = self.done(self.aid, "done", str(self.report), env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def wait_doc(self, *args, env=None):
+        r = self.run_cli("wait", self.aid, "--close", *args, env=env or self.henv)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.json()
+
+    def test_done_creates_page_and_wait_returns_it(self):
+        self.assertIn(str(self.html), self.finish().stdout)
+        self.assertIn("first", self.html.read_text(encoding="utf-8"))
+        record = json.loads((self.agent_root / self.aid / "done.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(record), set(DONE_RECORD_KEYS))
+        self.assertEqual(self.wait_doc(), {"status": "done", "result_file": str(self.report), "paths": {},
+                                           "html_file": str(self.html)})
+
+    def test_json_output_has_the_page_too(self):
+        self.finish()
+        doc = self.wait_doc("--json")
+        self.assertEqual((doc["result_file"], doc["html_file"]), (str(self.report), str(self.html)))
+
+    def test_done_refreshes_an_outdated_page(self):
+        self.finish()
+        self.report.write_text("# Topic\n\nsecond\n", encoding="utf-8")
+        self.finish()
+        self.assertIn("second", self.html.read_text(encoding="utf-8"))
+
+    def test_outdated_page_is_not_returned(self):
+        self.finish()
+        self.report.write_text("# Topic\n\nchanged after done\n", encoding="utf-8")
+        self.assertNotIn("html_file", self.wait_doc())
+
+    def test_report_deleted_before_wait_keeps_the_result(self):
+        self.finish()
+        self.report.unlink()
+        self.assertEqual(self.wait_doc(), {"status": "done", "result_file": str(self.report), "paths": {}})
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_done_succeeds_when_the_page_cannot_be_written(self):
+        self.report.parent.chmod(0o555)
+        self.addCleanup(self.report.parent.chmod, 0o755)
+        self.assertNotIn(".html", self.finish().stdout)
+        self.assertFalse(self.html.exists())
+        self.assertNotIn("html_file", self.wait_doc())
+
+    def done_with_patched_renderer(self, patch):
+        code = ("import os, sys\n"
+                f"sys.path.insert(0, {str(LIB)!r})\n"
+                "from herdragent import cli\n"
+                "from herdragent.render import twins\n"
+                f"{patch}"
+                "sys.exit(cli.main(sys.argv[1:]))\n")
+        p = subprocess.run([sys.executable, "-c", code, "done", "--status", "done", "--result-file",
+                            str(self.report)], env=self.agent_env(self.aid), capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p
+
+    def test_pages_are_created_before_the_result_is_recorded(self):
+        p = self.done_with_patched_renderer(
+            "def spy(*args, **kwargs):\n"
+            "    record = os.path.join(os.environ['HERDR_AGENT_DIR'], 'done.json')\n"
+            "    print('done.json exists:', os.path.exists(record), file=sys.stderr)\n"
+            "    return []\n"
+            "twins.render_missing = spy\n")
+        self.assertIn("done.json exists: False", p.stderr)
+        self.assertTrue((self.agent_root / self.aid / "done.json").exists())
+
+    def test_rejected_plan_gets_no_page(self):
+        aid = self.spawn("planner", "--kind", "planner")
+        plan = Path(self.meta(aid)["artifacts_dir"]) / "plan.md"
+        plan.write_text("# Not a plan\n", encoding="utf-8")
+        r = self.done(aid, "approved", str(plan), f"plan={plan}")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("format", r.stderr)
+        self.assertFalse(plan.with_suffix(".html").exists())
+
+    def test_done_succeeds_when_rendering_raises(self):
+        p = self.done_with_patched_renderer(
+            "def broken(*args, **kwargs):\n"
+            "    raise RuntimeError('renderer broke')\n"
+            "twins.render_missing = twins.fresh_twin = broken\n")
+        self.assertIn("renderer broke", p.stderr)
+        self.assertEqual(self.wait_doc()["result_file"], str(self.report))
+
+    def test_html_off(self):
+        self.finish(dict(self.agent_env(self.aid), HERDR_AGENTS_HTML="off"))
+        self.assertFalse(self.html.exists())
+        self.finish()
+        self.assertTrue(self.html.exists())
+        self.assertNotIn("html_file", self.wait_doc(env=dict(self.henv, HERDR_AGENTS_HTML="off")))
 
 
 class PlanApprovalMarkerTest(T1TestCase):

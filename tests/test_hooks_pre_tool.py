@@ -222,6 +222,12 @@ class PreBashTest(PreBashCase):
             with self.subTest(command):
                 self.assert_allowed(command)
 
+    def test_render_is_never_auto_allowed(self):
+        cli = shlex.quote(str(CLI))
+        for command in (f"{cli} render x.md", '"$HERDR_AGENT" render /tmp/x.md', f"{cli} render --title T x.md"):
+            with self.subTest(command):
+                self.assert_silent(command)
+
     def test_gc_artifacts_needs_a_prompt(self):
         cli = shlex.quote(str(CLI))
         self.assert_allowed(f"{cli} gc")

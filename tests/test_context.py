@@ -222,6 +222,14 @@ class KindContextBashGuardTest(unittest.TestCase):
                 self.assertIn("Never write files through Bash", text)
                 self.assertNotIn("Bash and Monitor may run only", text)
 
+    def test_every_orchestrator_shows_the_html_page(self):
+        from herdragent import policy
+        for kind in policy.ORCHESTRATOR_KINDS:
+            with self.subTest(kind=kind):
+                text = self.ctx(kind)
+                self.assertIn("show the user the page's absolute path", text)
+                self.assertIn("pass the `.md` path to `done`", text)
+
     def test_implementer_names_write_scope(self):
         self.assertIn("`prompts/` and `implementation-<n>.md`", self.ctx("implementer"))
         self.assertNotIn("`prompts/` and `implementation-<n>.md`", self.ctx("planner"))

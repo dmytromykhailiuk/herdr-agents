@@ -937,10 +937,15 @@ class _Guard:
             raise Deny(f"`vault {' '.join(args[:1])}` is not a read-only vault command")
 
     def our_cli(self, extra, words):
-        first = list(extra[:1]) or (self.expand(words[0]) if words else [])
-        sub = first[0] if first else None
+        sub = next(iter(extra), None)
+        for word in words:
+            if sub is not None:
+                break
+            sub = next(iter(self.expand(word)), None)
         if sub == "setup":
             raise Deny("`herdr-agent setup` changes the Claude Code settings")
+        if sub == "render":
+            raise Deny("`herdr-agent render` is not needed: the pages are made on every write and by `done`")
         if sub == "review":
             args = self.strict_args(extra, words)[1:]
             values = self.pre_tool.review_option_values(args, "--out")

@@ -206,6 +206,8 @@ def kind_context(kind, env=None, cli=None, autonomy=None):
         "user and never write files anywhere else.",
         write_guard_line(kind),
         *child_lines(kind, cli),
+        "- A report with an `.html` page next to it: show the user the page's absolute path; pass the `.md` path to "
+        "`done` and to other agents.",
         f"- A turn ending or a question to the user does not finish you. Finish only with `{cli} done --status "
         f"<{'|'.join(statuses)}> --result-file <absolute path> [--path name=<absolute path>]...`; the parent "
         "closes your tab after that. The result file must live in the artifacts directory, never in the agent dir.",

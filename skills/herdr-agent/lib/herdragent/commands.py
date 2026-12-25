@@ -8,8 +8,8 @@ import time
 from . import INTEGRATION, __version__, artifacts, core, policy, sessions
 from .core import EXIT_BLOCKED, EXIT_ERR, EXIT_NORESULT, EXIT_OK, EXIT_USAGE, die, log
 from .herdr import HerdrError, agent_info, herdr, on_socket, pane_exists, screen
-from .results import (DONE_FILE, STATUS_EXIT, agent_dir, cli_ref, emit, iter_metas, load_meta, read_done,
-                      read_result, switching, update_meta)
+from .results import (DONE_FILE, STATUS_EXIT, agent_dir, cli_ref, emit, html_twin, iter_metas, load_meta,
+                      read_done, read_result, switching, update_meta)
 from .spawn import do_spawn, launches_call, read_prompt, require_herdr, send_prompt
 from .waiting import close_agent, close_orphans, close_tree, finish, wait_any
 
@@ -336,6 +336,16 @@ def done_index_dir(env=None):
     return core.state_dir(env) / DONE_INDEX
 
 
+def render_reports(directory):
+    if core.env_off("HERDR_AGENTS_HTML"):
+        return
+    try:
+        from .render.twins import render_missing
+        render_missing(directory)
+    except Exception as e:
+        log(f"HTML pages in {directory} not created: {e!r}")
+
+
 def cmd_done(args):
     d = os.environ.get("HERDR_AGENT_DIR")
     if not d:
@@ -361,10 +371,13 @@ def cmd_done(args):
         if problems:
             die(f"{target} does not follow the {fmt} format (docs/TASKS-FORMAT.md):\n- " + "\n- ".join(problems),
                 EXIT_USAGE)
+    render_reports(meta.get("artifacts_dir"))
     doc = done_record(meta, args.status, result_file, paths)
     core.write_json(os.path.join(d, DONE_FILE), doc)
     write_durable_records(doc)
-    print(f"Done: status {args.status!r} recorded ({result_file}). The tab will be closed by the parent agent; "
+    html_file = html_twin(result_file)
+    shown = f"{result_file}, HTML page {html_file}" if html_file else result_file
+    print(f"Done: status {args.status!r} recorded ({shown}). The tab will be closed by the parent agent; "
           f"nothing else to do.")
     return EXIT_OK
 

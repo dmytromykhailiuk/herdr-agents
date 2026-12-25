@@ -72,7 +72,7 @@ there.
    When a `test-strategy-<n>.md` exists, the Critic's prompt links its absolute path as the decided test scope:
    the Critic challenges it only with evidence.
    Fix every `blocking` remark or explain to the user why not; take `non-blocking` ones at your judgment.
-8. **Approval.** Show the user the absolute path of `plan.md` on its own line and a short summary in the user's language
+8. **Approval.** Show the user the absolute path of `plan.html` (`plan.md` when there is no page) on its own line and a short summary in the user's language
    (tasks, the test tasks added by the Test Strategy, risks, open questions, proposals). Ask with AskUserQuestion: approve, change (the user says what), or
    reject. Iterate until the user decides.
 9. **Finish.**
@@ -127,7 +127,7 @@ overrides every step of this file that asks the user or waits for their approval
   - The Critic (step 7) is mandatory unless the change touches only documentation or configuration. Fix every
     `blocking` remark.
   - The first line of `## Context` is `Approved by: planner (full-auto)`.
-  - Instead of step 8, print the absolute path of `plan.md` on its own line and a short summary in your tab, then
+  - Instead of step 8, print the absolute path of `plan.html` (`plan.md` when there is no page) on its own line and a short summary in your tab, then
     finish at once with `done --status approved` (step 9).
   - A plan that needs a guardrail deviation or a new ADR takes a compatible option; ask the user only when there
     is none. ADR and convention proposals go to `## Open questions` and are not accepted.

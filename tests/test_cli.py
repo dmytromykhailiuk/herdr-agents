@@ -523,6 +523,16 @@ class MiscTest(CliTestCase):
         r = self.run_cli("hook", "bogus")
         self.assertEqual(r.returncode, 1)
 
+    def test_help_lists_render_and_post_write(self):
+        r = self.run_cli("--help")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, r"(?m)^    render\s")
+        self.assertIn("post-write", r.stdout)
+        r = self.run_cli("render", "--help")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--title", r.stdout)
+        self.assertIn("--project", r.stdout)
+
     def test_herdr_route_usage(self):
         self.assertEqual(self.run_cli("herdr", "bogus").returncode, 2)
 

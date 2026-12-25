@@ -1,0 +1,20 @@
+mistune 3.4.0
+source: https://pypi.org/project/mistune/3.4.0/ (mistune-3.4.0-py3-none-any.whl)
+sha256: d03cec4c8620f21517a996d82d14f3b59c30d79bda2cc6c56bd32b839f18ce6b
+license: BSD-3-Clause (mistune/LICENSE)
+
+Import it only as herdragent.render.vendor.mistune, never as top-level mistune.
+
+Removed files:
+- __main__.py, toc.py, py.typed, directives/
+- renderers/rst.py, renderers/markdown.py, renderers/_list.py
+- plugins/abbr.py, plugins/def_list.py, plugins/footnotes.py, plugins/math.py, plugins/ruby.py,
+  plugins/spoiler.py, plugins/speedup.py
+
+Patches:
+- core.py: `from __future__ import annotations`; `Self` is imported from typing_extensions under
+  TYPE_CHECKING only, so Python 3.10 needs no typing_extensions.
+- plugins/__init__.py: plugin paths start with `__name__` instead of the absolute "mistune.plugins".
+- __init__.py: the module-level `html` instance does not load the removed "footnotes" plugin.
+- plugins/table.py: a short row is padded with empty cells; extra cells stay in the last cell, with
+  their source text and the `|` between them; `\|` becomes `|` in header and body cells.

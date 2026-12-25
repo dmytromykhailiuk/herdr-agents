@@ -82,7 +82,7 @@ user to confirm it.
   `verify-<n>.md`.
 - Questions belong to the orchestrator that asks them. Never re-ask the user what an orchestrator is asking and
   never answer for the user; tell them to answer in the tab of `<id>`.
-- Report each result in one or two lines: orchestrator, status, paths.
+- Report each result in one or two lines: orchestrator, status, paths (html_file on its own line).
 - Exit codes: `4` still running, `wait <id> --close` later; `5` the tab was closed (its sub-agents too): tell
   the user, offer a restart with the same `--task`; `7` API error after one automatic continue: offer
   `send <id> --prompt continue --wait --close`.
@@ -152,6 +152,8 @@ start them in the background; you are notified when one exits.
 | Reproducer | `reproduction/<slug>.md` |
 | Review | `review-<n>.md`, `review-<n>.json`, `fix-tasks-<n>.md` |
 
+- Markdown reports get an `.html` page next to them, made automatically. The result JSON then has `html_file`: show
+  that path to the user on its own line, and keep passing the `.md` paths to agents.
 - All orchestrators of one task share its artifacts directory `<repo>/.agent-session/<root session>/<slug>/`
   (git-ignored through `.git/info/exclude`), which survives the tabs closing.
   `{{HERDR_AGENT}} artifacts --task <slug>` prints it.

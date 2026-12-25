@@ -13,7 +13,8 @@ Exit codes (spawn/wait/run/send):
 
 Interactive agents (--interactive, automatic for orchestrator kinds) talk to the user in
 their own tab and finish only with `herdr-agent done`; run/wait/send then print one JSON
-{status, result_file, paths} and never return on a dialog or an idle turn.
+{status, result_file, paths} (plus html_file when the report has an up-to-date HTML page) and
+never return on a dialog or an idle turn.
 """
 import importlib
 import sys
@@ -28,11 +29,13 @@ HOOK_ROUTES = {
     "pre-write": ("hooks.pre_tool", True),
     "pre-ask": ("hooks.pre_tool", True),
     "pre-exit-plan": ("hooks.plan_exit", False),
+    "post-write": ("hooks.post_write", False),
     "stop": ("hooks.stop", False),
     "session-end": ("hooks.session_end", False),
 }
 HERDR_ROUTES = {"startup": "restore", "status": "restore"}
-TOP_ROUTES = {"setup": "setup", "doctor": "setup", "review": "review", "switch-profile": "switch"}
+TOP_ROUTES = {"setup": "setup", "doctor": "setup", "review": "review", "switch-profile": "switch",
+              "render": "render.cli"}
 
 
 def load_module(name):
@@ -214,7 +217,7 @@ def build_parser():
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=commands.cmd_version)
 
-    add("hook", help="Claude Code hook entry points: session-start, session-end, pre-agent, pre-bash, pre-write, pre-ask, pre-exit-plan, stop")
+    add("hook", help="Claude Code hook entry points: session-start, session-end, pre-agent, pre-bash, pre-write, pre-ask, pre-exit-plan, post-write, stop")
     add("herdr", help="Herdr plugin entry points: startup, status")
     add("setup", help="install hooks, permissions, bin link and the Herdr plugin", add_help=False)
     add("doctor", help="check the installation", add_help=False)
@@ -222,6 +225,7 @@ def build_parser():
         add_help=False)
     add("switch-profile", help="relaunch a root session's live sub-agents on another Claude profile",
         add_help=False)
+    add("render", help="write an HTML page next to a Markdown report and print its path", add_help=False)
     return ap
 
 

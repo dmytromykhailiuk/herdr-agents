@@ -61,7 +61,8 @@ Load the `verify-loop` skill and follow it, with the differences below. You are 
 6. **Verifiers.** Launch them exactly as the `next:` lines print (inside Herdr they are herdr-agent commands with
    `--kind verifier`), all in one message, in the background. Then `collect` and `judge` as the skill says.
    Relay the plan block, the RESULT line and the status line to the user verbatim.
-7. **PASS.** Run the retro (`retro-plan`, `sync-prep`, launch what they print) and relay its summary. When the
+7. **PASS.** Run the retro (`retro-plan`, `sync-prep`, launch what they print) and relay its summary; when it
+   prints an `html:` line, show the user that path on its own line. When the
    retro did not include the vault sync and the `vault` skill is available, run `vault update` for the changed
    areas and `vault remember` for durable knowledge from the change. Write `verify-<n>.md` and
    `"$HERDR_AGENT" done --status passed --result-file "$HERDR_ARTIFACTS_DIR/verify-<n>.md"`.

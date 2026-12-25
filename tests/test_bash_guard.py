@@ -484,6 +484,29 @@ class ToolsTest(BashGuardBase):
             f"{self.vault} search --write x",
         ])
 
+    def test_render_and_setup_denied_also_behind_an_empty_variable(self):
+        for sub in ("render", "setup"):
+            self.assert_denied([
+                f'"$HERDR_AGENT" {sub} "$HERDR_ARTIFACTS_DIR/plan.md"',
+                f'E=; "$HERDR_AGENT" $E {sub}',
+                f'E=; "$HERDR_AGENT" $E $E {sub} x',
+                f'E=; C="{CLI} $E"; $C {sub}',
+                f'S={sub}; "$HERDR_AGENT" $S',
+                f'C="{CLI} {sub}"; $C x',
+            ], contains=f"`herdr-agent {sub}`")
+            self.assert_denied([f'"$HERDR_AGENT" $E {sub}'], contains="`$E` is not set")
+        self.assert_denied(['E=; "$HERDR_AGENT" $E gc --artifacts'], contains="only `--dry-run` is allowed")
+
+    def test_ordinary_cli_commands_still_pass(self):
+        self.assert_allowed([
+            '"$HERDR_AGENT"',
+            '"$HERDR_AGENT" list',
+            'E=; "$HERDR_AGENT" $E list',
+            '"$HERDR_AGENT" wait "$UNSET_ID" --close',
+            '"$HERDR_AGENT" result render',
+            'for id in a b; do "$HERDR_AGENT" status "$id"; done',
+        ])
+
     def test_agent_report_allowed_under_marketplaces_root(self):
         report = self.fake_exe("plugins/marketplaces/agent-report/skills/agent-report/bin/agent-report")
         self.assert_allowed([f"{report} note decision x --why y"])

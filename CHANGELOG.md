@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0 - 2026-12-25
+
+Integration stays 3.
+
+- Markdown reports under `.agent-session/` get an HTML page next to them (`plan.md` → `plan.html`): light and dark theme,
+  table of contents, highlighted code, phone layout, one offline file that works without JavaScript. Service files
+  (`prompts/`, `mockups/`, briefs and prompts) get none.
+- On the pages only `http`, `https`, `mailto`, relative and `#` addresses are links (others are plain text), local
+  images show and remote ones are links, unused `[x]: …` lines stay visible and `Label: …` lines keep their own line.
+- New PostToolUse hook `post-write` makes and updates the page on every Edit/Write; `done` adds missing and outdated
+  pages. A plain skill install needs `herdr-agent setup` again for the hook.
+- New command `herdr-agent render [--title T] [--project P] <file.md|dir>...`.
+- `run`/`wait`/`send --wait` results of interactive agents gain `html_file` when the page is up to date.
+- `HERDR_AGENTS_HTML=off` (in the `env` block of the Claude Code settings) turns the automatic pages off.
+- Orchestrators show the user the `.html` path; agents still pass the `.md` path to each other.
+- Vendored mistune 3.4.0 (BSD-3-Clause) in `herdragent/render/vendor/`; still no dependencies to install.
+- Bash guard: `herdr-agent render` is denied to the guarded orchestrators, and `setup` can no longer be reached behind an
+  empty variable.
+
 ## 0.7.1 - 2026-12-23
 
 - `switch-profile`: an idle interactive agent whose turn was cut off by an API error (a usage limit, for example) now gets its own prompt (`SWITCH_PROMPTS["api_error"]`): continue the turn, ask the user again if an answer was pending, and `wait <id> --close` again for live sub-agents. Before, it got the `idle` prompt ("Do not continue on your own") and stopped for good. The `state` in `--json` stays `idle`; all other prompts are unchanged.

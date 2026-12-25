@@ -27,8 +27,9 @@ HOOKS = (
     ("PreToolUse", "^(Edit|Write|MultiEdit|NotebookEdit)$", "pre-write", 5),
     ("PreToolUse", "^ExitPlanMode$", "pre-exit-plan", 5),
     ("PreToolUse", "^AskUserQuestion$", "pre-ask", 5),
+    ("PostToolUse", "^(Edit|Write|MultiEdit)$", "post-write", 10),
 )
-HOOK_EVENTS = ("SessionStart", "SessionEnd", "PreToolUse")
+HOOK_EVENTS = ("SessionStart", "SessionEnd", "PreToolUse", "PostToolUse")
 HOOK_CMD_RE = re.compile(r"/bin/herdr-agent'?\"?\s+hook\s+(" + "|".join(re.escape(h[2]) for h in HOOKS) + r")(?![\w-])")
 PERM_RE = re.compile(r"^Bash\(.*herdr-agent (" + "|".join(LEGACY_PERM_SUBCOMMANDS) + r") \*\)$")
 PERM_PATH_RE = re.compile(r"^Bash\((.*) (?:" + "|".join(LEGACY_PERM_SUBCOMMANDS) + r") \*\)$")

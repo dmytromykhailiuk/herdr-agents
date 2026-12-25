@@ -82,7 +82,8 @@ default branch).
      exactly: …".
    - Requests from the summary that name no line become their own task with `Source finding: summary: <text>`.
 10. **Report in the tab.** Show the verdict, the score, the route and its reason, and the absolute paths of
-    `review-<n>.md`, `review-<n>.json` and `fix-tasks-<n>.md`, each path on its own line. Record the route with
+    `review-<n>.html`, `review-<n>.json` and `fix-tasks-<n>.html` (the `.md` file when there is no page), each path on
+    its own line. Record the route with
     `agent-report note decision "<route>" --why "<reason>"` when the agent-report CLI is available.
 11. **Finish** with the command for the route:
     - `"$HERDR_AGENT" done --status fixes_needed --result-file "$HERDR_ARTIFACTS_DIR/fix-tasks-<n>.md" --path review="$HERDR_ARTIFACTS_DIR/review-<n>.md" --path review_json="$HERDR_ARTIFACTS_DIR/review-<n>.json"`

@@ -273,8 +273,26 @@ def fresh_done(meta, since_ns):
     return None
 
 
+def html_twin(result_file):
+    """The up-to-date HTML page of a report as a string, or None. It never raises: a caller has
+    already recorded the result or closed the tab, so an error here would lose that result."""
+    if core.env_off("HERDR_AGENTS_HTML"):
+        return None
+    try:
+        from .render.twins import fresh_twin
+        twin = fresh_twin(result_file)
+    except Exception as e:
+        log(f"HTML page of {result_file} not checked: {e!r}")
+        return None
+    return str(twin) if twin else None
+
+
 def done_summary(doc):
-    return {"status": doc.get("status"), "result_file": doc.get("result_file"), "paths": doc.get("paths") or {}}
+    summary = {"status": doc.get("status"), "result_file": doc.get("result_file"), "paths": doc.get("paths") or {}}
+    html_file = html_twin(summary["result_file"])
+    if html_file:
+        summary["html_file"] = html_file
+    return summary
 
 
 def is_api_error_entry(e):

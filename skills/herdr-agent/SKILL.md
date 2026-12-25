@@ -111,7 +111,8 @@ Orchestrator kinds are interactive automatically; `--interactive` makes any othe
   in the plugin); `done` lists the missing parts otherwise.
 - The parent's `run` (or `wait`, `send --wait`) then prints exactly one JSON line
   `{"status": …, "result_file": …, "paths": {…}}` and never the file's contents, closes the agent's descendants and
-  its tab, and returns focus to the parent's tab when the closed tab was focused.
+  its tab, and returns focus to the parent's tab when the closed tab was focused. The line also has `html_file` when
+  the result file has an up-to-date HTML page (see HTML pages).
 
 | kind | `done` statuses |
 |---|---|
@@ -141,6 +142,26 @@ Results of orchestrators live in a stable task directory that survives the tabs 
 - `$HA artifacts [--task SLUG]` prints the directory (creating it when needed).
 - Inside it: `triage.md`, `research/<slug>.md`, `plan.md`, `mockups/`, `critic-<n>.md`, `implementation-<n>.md`,
   `verify-<n>.md`, `review-<n>.md`, `review-<n>.json`, `fix-tasks-<n>.md`, `reproduction/<slug>.md`, `test-strategy-<n>.md`, `test-review-<n>.md`, `prompts/`.
+
+## HTML pages
+
+Markdown reports for the user get an HTML page with the same name next to them (`plan.md` → `plan.html`), made by the
+plugin without a model. Never write these pages yourself. The `.md` stays the source: `done`, `result_file` and other
+agents use it.
+
+- Which files: `.md` under `.agent-session/<session>/`: directly there, in `<slug>/`, `<slug>/research/` and
+  `<slug>/reproduction/`. Not `prompts/`, `mockups/`, other folders, dot-files, nor (outside `research/` and
+  `reproduction/`) `brief.md`, `brief-*.md`, `prompt.md`, `prompt-*.md`, `*-prompt.md`.
+- When: the `post-write` hook (PostToolUse on Edit, Write, MultiEdit) after every write; `done` adds the missing and
+  outdated pages of the task directory.
+- `herdr-agent render [--title T] [--project P] <file.md|dir>...` makes pages by hand and prints one path per page. A
+  named file is rendered wherever it is; `--title`/`--project` take one file. Exit 1: a named file got no page. It is
+  not auto-allowed, and the Bash guard denies it to the orchestrators it covers.
+- A report over 512 KB gets no page, and an `.html` not made by herdr-agent is never overwritten.
+- Show the user the `.html` path on its own line. On a phone, tap it in the Herdr web UI (over Tailscale); scripts are
+  off there until "Run scripts", and the page reads and switches theme without them.
+- Off: `HERDR_AGENTS_HTML=off` in the `env` block of the Claude Code settings (a shell variable does not reach agent
+  tabs). It stops the hook, the pages made by `done` and `html_file`, not an explicit `render`.
 
 ## Plan mode
 

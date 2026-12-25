@@ -1113,3 +1113,45 @@ verification needed". The gate itself is unchanged. When an earlier Implementer 
 **Verify with no loop.** When `vloop begin` prints `SKIP` or `NOTHING` for a repo, Verify records the line under `## Runs` of
 `verify-<n>.md` and goes on with the other repos. When no repo has a loop, it finishes with `passed` at once, without baseline,
 brief or retro.
+
+## 19. HTML twins of Markdown reports (0.8.0)
+
+**Goal.** Every report an agent writes for the user is also a page that reads well on a desktop and a phone, at no token
+cost. Integration stays 3.
+
+**Modules** (`herdragent/render/`): `markdown.py` (`convert`, on the vendored mistune 3.4.0 in `vendor/`), `highlight.py`
+(server-side `tk-*` spans), `page.py` with `assets/` (one self-contained page with a hashed CSP), `twins.py` (which files,
+freshness, writing), `cli.py` (`herdr-agent render`); `hooks/post_write.py` is the hook.
+
+**Decisions.**
+
+- `.md` stays the source; agents and the `done` format check read only it.
+- No JavaScript is needed to read the page: the Herdr web UI shows HTML in a sandboxed frame with scripts off. So
+  highlighting is done in Python, and the script only remembers the theme.
+- `is_report`: `.md` under `.agent-session/<sid>/`, in the session folder, `<slug>/`, `<slug>/research/` or
+  `<slug>/reproduction/`; never `prompts/`, dot components or (outside the last two) brief and prompt files.
+- Freshness is the source's sha256 plus the template version, stored in `<meta>`, not the mtime. An `.html` without the
+  `herdr-agents render` generator tag is never overwritten.
+- `post-write` (PostToolUse `^(Edit|Write|MultiEdit)$`, timeout 10) reads `tool_response.filePath`, else
+  `tool_input.file_path`; it prints `additionalContext` with the page's path only when the page is new.
+- `done` calls `render_missing` on the artifacts directory before writing `done.json`; the result JSON of
+  `run`/`wait`/`send` gets `html_file` when the twin is fresh. `done.json` is unchanged.
+- A failure never blocks an agent: the hook exits 0, `done` and the summary only log. `HERDR_AGENTS_HTML=off` turns off
+  all three; `render` still works. The hook also follows `HERDR_AGENTS=off`.
+- The Bash guard denies `render` (and `setup`) also behind an empty variable word.
+- Raw HTML in Markdown is shown as text except `<br>`; extra table cells are joined into the last one.
+- Only `http`, `https`, `mailto`, relative and `#` addresses become links: report text is not trusted. The address is
+  decoded once and exactly the checked string is written; one that reveals another scheme when decoded further is
+  refused. A refused link or image shows its text and address (once when they are equal), so nothing is lost.
+- Only complete known entities (`&amp;`, `&copy;`, `&#169;`) are decoded, so `&timestamp` in a URL or log stays as
+  written.
+- A reference definition that nothing uses (`[R1]: fixed`) is shown at its place, because reports write such lines as
+  text; a used one is hidden, as in standard Markdown.
+- A paragraph line that starts with a label (a capital letter, up to 40 characters without a period, a colon and a
+  space; `Retro:`, `**Went well:**`) starts a new line, so field lists stay readable; other wrapped lines stay joined.
+- `img-src 'self' data: file:`: local images load from disk and over http; remote images are links, so opening a report
+  requests nothing from other hosts.
+- Sticky header: `scroll-padding-top` on `html`, cancelled by a negative `scroll-margin-top` on the header's controls,
+  so the contents highlight marks the clicked section and focus in the header does not scroll the page.
+- agent-verify-loop calls `herdr-agent render --title <t> --project <p> <path>` for its retro summary and reads the page
+  path from the last stdout line (`tests/test_render_cli_contract.py`).

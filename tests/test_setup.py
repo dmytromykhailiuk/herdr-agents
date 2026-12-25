@@ -77,7 +77,7 @@ class HookPermsTest(SetupTestCase):
     def test_hooks_shape(self):
         self.setup_cmd("setup", "--only", "hook")
         cmds = self.hook_commands(self.settings_data())
-        self.assertEqual(len(cmds), 7)
+        self.assertEqual(len(cmds), 8)
         self.assertEqual(cmds[0], ("SessionStart", "^(startup|resume|clear|compact)$",
                                    f"'{self.cli}' hook session-start", 10))
         self.assertEqual(cmds[1], ("SessionEnd", "^(prompt_input_exit|logout)$",
@@ -88,6 +88,8 @@ class HookPermsTest(SetupTestCase):
                                    f"'{self.cli}' hook pre-write", 5))
         self.assertEqual(cmds[5], ("PreToolUse", "^ExitPlanMode$", f"'{self.cli}' hook pre-exit-plan", 5))
         self.assertEqual(cmds[6], ("PreToolUse", "^AskUserQuestion$", f"'{self.cli}' hook pre-ask", 5))
+        self.assertEqual(cmds[7], ("PostToolUse", "^(Edit|Write|MultiEdit)$",
+                                   f"'{self.cli}' hook post-write", 10))
 
     def test_hooks_match_plugin_hooks_json(self):
         plugin = json.loads((REPO / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
@@ -154,6 +156,15 @@ class HookPermsTest(SetupTestCase):
         self.setup_cmd("setup", "--only", "hook,perms", "--uninstall")
         self.assertEqual(self.settings_data(), {"model": "opus"})
 
+    def test_uninstall_keeps_foreign_post_tool_hook(self):
+        original = {"hooks": {"PostToolUse": [
+            {"matcher": "^Write$", "hooks": [{"type": "command", "command": "format.sh"}]}]}}
+        self.settings.write_text(json.dumps(original), encoding="utf-8")
+        self.setup_cmd("setup", "--only", "hook")
+        self.assertEqual(len(self.settings_data()["hooks"]["PostToolUse"]), 2)
+        self.setup_cmd("setup", "--only", "hook", "--uninstall")
+        self.assertEqual(self.settings_data(), original)
+
     def test_moved_cli_path_replaces_old_hooks(self):
         self.setup_cmd("setup", "--only", "hook,perms")
         moved = self.make_install(self.root / "moved")
@@ -161,7 +172,7 @@ class HookPermsTest(SetupTestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         data = self.settings_data()
         cmds = self.hook_commands(data)
-        self.assertEqual(len(cmds), 7)
+        self.assertEqual(len(cmds), 8)
         self.assertTrue(all(str(moved) in c[2] for c in cmds))
         self.assertFalse(any(str(self.cli) in r for r in data["permissions"]["allow"]))
 
@@ -176,7 +187,7 @@ class HookPermsTest(SetupTestCase):
         p = self.setup_cmd("setup", "--only", "hook")
         self.assertEqual(p.returncode, 0, p.stderr)
         cmds = self.hook_commands(self.settings_data())
-        self.assertEqual(len(cmds), 7)
+        self.assertEqual(len(cmds), 8)
         pre_bash = [c for c in cmds if c[2].endswith("hook pre-bash")]
         self.assertEqual(pre_bash, [("PreToolUse", "^(Bash|Monitor)$", f"'{self.cli}' hook pre-bash", 5)])
         self.assertFalse(any(c[1] == "^Bash$" for c in cmds))

@@ -40,6 +40,8 @@ of problems, and an empty list means the file is valid.
   `herdr-agent review serve`; verdict, score, body, comments with code excerpts). The Review orchestrator derives
   `fix-tasks-<n>.md` from the comments; each task has `Source finding: C<k>: <summary>` (or `summary: <text>` for a
   request that names no line).
+- The `.md` reports here get an HTML page next to them (`plan.md` → `plan.html`), made automatically for the user; the
+  format, `done` checks and agents use only the `.md`. `prompts/`, `mockups/` and brief or prompt files get none.
 - `<root_session_id>` is `HERDR_ROOT_SESSION_ID` (the main session); `<task-slug>` is lowercase
   `[a-z0-9-]`, at most 60 characters.
 - `.agent-session/` is appended once to `.git/info/exclude` (never to a tracked `.gitignore`), so nothing

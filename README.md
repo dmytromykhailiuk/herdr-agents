@@ -11,6 +11,7 @@ message comes back through a file, never by scraping the terminal.
 | SessionStart hook | Injects the orchestrator rules and the Herdr rules (CLI path, plan-mode commands), exports `$HERDR_AGENT`, records the launch for restore. |
 | SessionEnd hook | Marks a recorded main session as ended when the user quits it (`/exit`, Ctrl-D, logout), so restore does not reopen it. |
 | PreToolUse hooks | Inside Herdr, blocks the built-in Agent tool and names the `herdr-agent` command to run instead (plan-mode Explore/Plan included); auto-allows `herdr-agent` Bash commands; in orchestrator sessions, denies Bash and Monitor commands that could change project files (Bash guard). |
+| PostToolUse hook | Writes an HTML page next to every Markdown report under `.agent-session/` (see HTML reports). |
 | Herdr plugin | After a Herdr restart, relaunches agents and main sessions that were started with extra flags or behaviour env (`CLAUDE_CONFIG_DIR`, `CLAUDE_ORCHESTRATOR`, `HERDR_AGENTS_*`, ...), with their original flags and env. |
 
 ## Requirements
@@ -20,7 +21,8 @@ message comes back through a file, never by scraping the terminal.
   set `HERDR_AGENTS_PYTHON` to force an interpreter.
 - Claude Code.
 
-Run the CLI inside Herdr (`HERDR_ENV=1`). Outside Herdr the hooks do nothing and sub-agents go through the Agent tool as usual.
+Run the CLI inside Herdr (`HERDR_ENV=1`). Outside Herdr sub-agents go through the Agent tool as usual and the hooks do not
+redirect them.
 
 ## Install
 
@@ -175,6 +177,38 @@ through `herdr-agent` inside Herdr (the Agent tool outside it) and passes only c
 **Opt out:** set `CLAUDE_ORCHESTRATOR=off` (`0`, `false`, `no`) in the environment, e.g. in the `env` block of
 `settings.json`, to stop the injection. Saying "do it yourself" lifts the rules for that one request. Sub-agents never receive
 the orchestrator text; `/orchestrator` loads the skill by hand. Set `HERDR_AGENTS=off` to switch off all herdr-agents hooks.
+
+## HTML reports
+
+Agents keep writing Markdown; a Python script (no model) puts an HTML page with the same name next to it (`plan.md` →
+`plan.html`). The page is one offline file with a light and dark theme, a table of contents, highlighted code and a
+layout for phones; its labels are in Ukrainian.
+
+- **Which files.** Reports under `.agent-session/<session>/`: `.md` files directly there, in `<slug>/`,
+  `<slug>/research/` and `<slug>/reproduction/`. Service files get none: `prompts/`, `mockups/`, other folders,
+  dot-files and, outside `research/` and `reproduction/`, `brief.md`, `brief-*.md`, `prompt.md`, `prompt-*.md`,
+  `*-prompt.md`.
+- **When.** The `post-write` hook (PostToolUse on `Edit`, `Write`, `MultiEdit`) after every write, in any session with
+  the plugin; `done` adds the pages that are missing or outdated (for files written another way).
+- **Result.** `run`, `wait` and `send --wait` add `html_file` to an interactive agent's JSON when the result file has
+  an up-to-date page. `result_file` stays the `.md`.
+- **By hand.** `herdr-agent render [--title T] [--project P] <file.md|dir>...` prints the absolute path of each page it
+  made. A named file is rendered wherever it is; for a directory only its missing or outdated pages are. Exit codes: 0
+  done, 1 a named file got no page, 2 usage.
+- **Links and images.** Only `http`, `https`, `mailto`, relative and `#` addresses are links; any other link or image
+  shows its text and address as plain text. Local images are displayed, remote ones are links.
+- **Line breaks.** Wrapped lines of a paragraph are joined; a line that starts with a label (`Retro: …`) stays on its own.
+- **Phone.** Tap the `.html` path in the Herdr web UI (over Tailscale). The web UI keeps scripts off until you press
+  "Run scripts"; content, highlighting, contents and the theme switch work without them, but the chosen theme is not
+  remembered there.
+- **Limits.** Reports over 512 KB get no page; an `.html` not made by herdr-agent is never overwritten; footnotes,
+  `[!NOTE]` blocks and bare `www.` links are not supported; toml, ini, css and scss code is not coloured. The CSS needs
+  Safari 17.5 or later.
+- **Off.** Set `HERDR_AGENTS_HTML=off` in the `env` block of the Claude Code `settings.json`: a variable exported in
+  your shell does not reach agent tabs. It does not affect `render`.
+
+The Markdown parser is [mistune](https://github.com/lepture/mistune) 3.4.0 (BSD-3-Clause), vendored with small patches in
+`skills/herdr-agent/lib/herdragent/render/vendor/` (see `VERSION` there); nothing is installed.
 
 ## Restore after a Herdr restart
 
@@ -439,7 +473,8 @@ In `interactive` mode (the default, or without agent-worktree) the context and e
 | Variable | Default | Effect |
 |---|---|---|
 | `CLAUDE_ORCHESTRATOR` | on | `off` disables the orchestrator text injection. |
-| `HERDR_AGENTS` | on | `off` disables all herdr-agents hooks (session start, redirect, auto-allow). |
+| `HERDR_AGENTS` | on | `off` disables all herdr-agents hooks (session start, redirect, auto-allow, HTML pages). |
+| `HERDR_AGENTS_HTML` | on | `off` stops the automatic HTML pages and `html_file` (see HTML reports). |
 | `HERDR_AGENTS_REDIRECT` | on | `off` stops denying the Agent tool inside Herdr. |
 | `HERDR_AGENTS_PASSTHROUGH` | `claude-code-guide,statusline-setup` | Comma-separated Agent `subagent_type`s that are not redirected. |
 | `HERDR_AGENTS_AUTO_ALLOW` | on | `off` stops the pre-bash hook from auto-allowing `herdr-agent` commands. |
